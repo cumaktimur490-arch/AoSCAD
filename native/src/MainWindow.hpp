@@ -81,6 +81,7 @@ private:
     QString pendingExtrudeTargetId_;
     bool hasValidExtrudePreview_{false};
     bool darkTheme_{true};
+    bool viewportDarkTheme_{true};
 
     void applyTheme(bool dark);
     void setExtrudeStatusLevel(const QString& level);

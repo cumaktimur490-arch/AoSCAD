@@ -11,15 +11,18 @@
 #include <QCoreApplication>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCompleter>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDoubleSpinBox>
 #include <QDir>
 #include <QFileInfo>
 #include <QGroupBox>
+#include <QHash>
 #include <QHeaderView>
 #include <QAbstractSpinBox>
 #include <QAbstractItemView>
+#include <QByteArray>
 #include <QSet>
 #include <QDockWidget>
 #include <QDialog>
@@ -155,9 +158,10 @@ QIcon makeRibbonIcon(const QString& name, bool darkTheme)
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-    const QColor iconLine = darkTheme ? QColor(QStringLiteral("#CBD3D7")) : QColor(QStringLiteral("#405B70"));
-    painter.setPen(QPen(iconLine, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.setBrush(darkTheme ? QColor(QStringLiteral("#71858E")) : QColor(QStringLiteral("#D9EAF6")));
+    const QColor accentColor = darkTheme ? QColor(QStringLiteral("#FF303A")) : QColor(QStringLiteral("#D41420"));
+    const QColor iconLine = darkTheme ? QColor(QStringLiteral("#ECECEF")) : QColor(QStringLiteral("#34343A"));
+    painter.setPen(QPen(iconLine, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(darkTheme ? QColor(QStringLiteral("#34343A")) : QColor(QStringLiteral("#EEEEF0")));
 
     const auto polygon = [&painter](std::initializer_list<QPointF> points, const QColor& fill) {
         QPolygonF shape;
@@ -166,10 +170,12 @@ QIcon makeRibbonIcon(const QString& name, bool darkTheme)
         painter.setBrush(fill);
         painter.drawPolygon(shape);
     };
-    const auto drawCube = [&polygon] {
-        polygon({QPointF(12, 2.5), QPointF(21, 7), QPointF(12, 11.5), QPointF(3, 7)}, QColor(QStringLiteral("#E8F3FA")));
-        polygon({QPointF(3, 7), QPointF(12, 11.5), QPointF(12, 21.5), QPointF(3, 17)}, QColor(QStringLiteral("#C8E0F1")));
-        polygon({QPointF(12, 11.5), QPointF(21, 7), QPointF(21, 17), QPointF(12, 21.5)}, QColor(QStringLiteral("#B4D2E6")));
+    const auto drawCube = [&polygon, darkTheme, &accentColor] {
+        const QColor leftFace = darkTheme ? QColor(QStringLiteral("#E4E4E7")) : QColor(QStringLiteral("#696970"));
+        const QColor rightFace = darkTheme ? QColor(QStringLiteral("#AEB0B6")) : QColor(QStringLiteral("#B7B8BE"));
+        polygon({QPointF(12, 2.5), QPointF(21, 7), QPointF(12, 11.5), QPointF(3, 7)}, accentColor);
+        polygon({QPointF(3, 7), QPointF(12, 11.5), QPointF(12, 21.5), QPointF(3, 17)}, leftFace);
+        polygon({QPointF(12, 11.5), QPointF(21, 7), QPointF(21, 17), QPointF(12, 21.5)}, rightFace);
     };
 
     if (name == QStringLiteral("box") || name == QStringLiteral("iso")) {
@@ -258,7 +264,7 @@ QIcon makeRibbonIcon(const QString& name, bool darkTheme)
         painter.setBrush(Qt::NoBrush); painter.drawArc(QRectF(4, 16, 16, 5), 0, 180 * 16);
     } else if (name == QStringLiteral("torus")) {
         painter.drawEllipse(QRectF(3, 5, 18, 14));
-        painter.setBrush(darkTheme ? QColor(QStringLiteral("#2B2B2B")) : QColor(QStringLiteral("#F0F0F0")));
+        painter.setBrush(darkTheme ? QColor(QStringLiteral("#151517")) : QColor(QStringLiteral("#F2F2F4")));
         painter.drawEllipse(QRectF(8, 9, 8, 6));
     } else if (name == QStringLiteral("rectangle")) {
         painter.drawRect(QRectF(4, 5, 16, 14));
@@ -267,7 +273,7 @@ QIcon makeRibbonIcon(const QString& name, bool darkTheme)
         painter.drawEllipse(QRectF(4, 4, 16, 16));
         painter.setBrush(Qt::NoBrush); painter.drawLine(12, 4, 12, 20); painter.drawLine(4, 12, 20, 12);
     } else if (name == QStringLiteral("extrude")) {
-        polygon({QPointF(4, 13), QPointF(12, 9), QPointF(20, 13), QPointF(12, 17)}, QColor(QStringLiteral("#D9EAF6")));
+        polygon({QPointF(4, 13), QPointF(12, 9), QPointF(20, 13), QPointF(12, 17)}, accentColor);
         painter.drawLine(12, 14, 12, 4); painter.drawLine(12, 4, 9.5, 7); painter.drawLine(12, 4, 14.5, 7);
         painter.drawLine(4, 13, 4, 18); painter.drawLine(20, 13, 20, 18); painter.drawLine(4, 18, 12, 22); painter.drawLine(20, 18, 12, 22);
     } else if (name == QStringLiteral("fillet")) {
@@ -301,6 +307,10 @@ QIcon makeRibbonIcon(const QString& name, bool darkTheme)
         const QPen mirrorPen = painter.pen();
         painter.setPen(QPen(mirrorPen.color(), mirrorPen.widthF(), Qt::DashLine));
         painter.drawLine(12, 3, 12, 21);
+    } else if (name == QStringLiteral("search")) {
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QRectF(4, 4, 11, 11));
+        painter.drawLine(13, 13, 20, 20);
     } else if (name == QStringLiteral("fit")) {
         painter.setBrush(Qt::NoBrush);
         painter.drawLine(4, 9, 4, 4); painter.drawLine(4, 4, 9, 4);
@@ -314,6 +324,16 @@ QIcon makeRibbonIcon(const QString& name, bool darkTheme)
         painter.setBrush(Qt::NoBrush);
         painter.drawLine(9, 3, 9, 21); painter.drawLine(15, 3, 15, 21);
         painter.drawLine(3, 9, 21, 9); painter.drawLine(3, 15, 21, 15);
+    } else if (name == QStringLiteral("background")) {
+        painter.drawRoundedRect(QRectF(3, 4, 18, 16), 3, 3);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(darkTheme ? QColor(QStringLiteral("#151517")) : QColor(QStringLiteral("#F2F2F4")));
+        painter.drawRect(QRectF(5, 6, 7, 12));
+        painter.setBrush(accentColor);
+        painter.drawRect(QRectF(12, 6, 7, 12));
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(iconLine, 1.4));
+        painter.drawLine(12, 6, 12, 18);
     } else if (name == QStringLiteral("top")) {
         painter.drawRect(QRectF(4, 5, 16, 14));
         painter.setBrush(Qt::NoBrush); painter.drawLine(7, 12, 17, 12); painter.drawLine(12, 8, 12, 16);
@@ -336,8 +356,12 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
 {
     QSettings settings;
-    darkTheme_ = settings.value(QStringLiteral("appearance/theme"), QStringLiteral("dark")).toString() !=
+    darkTheme_ = settings.value(QStringLiteral("appearance/theme"), QStringLiteral("light")).toString() !=
                  QStringLiteral("light");
+    viewportDarkTheme_ = settings.value(QStringLiteral("appearance/viewportTheme"), QStringLiteral("dark")).toString() !=
+                         QStringLiteral("light");
+    const QByteArray savedGeometry = settings.value(QStringLiteral("window/geometry")).toByteArray();
+    const QByteArray savedState = settings.value(QStringLiteral("window/state")).toByteArray();
 
     resize(1440, 900);
     setMinimumSize(960, 640);
@@ -345,6 +369,11 @@ MainWindow::MainWindow(QWidget* parent)
     createInterface();
     createMenusAndRibbon();
     connectActions();
+    if (!savedGeometry.isEmpty())
+        restoreGeometry(savedGeometry);
+    const bool restoredState = !savedState.isEmpty() && restoreState(savedState, 2);
+    if (!restoredState)
+        resizeDocks({projectDock_, inspectorDock_}, {340, 460}, Qt::Vertical);
     applyTheme(darkTheme_);
     updateTree();
     updateInspector();
@@ -357,45 +386,51 @@ void MainWindow::applyTheme(bool dark)
 {
     darkTheme_ = dark;
 
-    const QString background = dark ? QStringLiteral("#2B2B2B") : QStringLiteral("#F0F0F0");
-    const QString text = dark ? QStringLiteral("#D2D2D2") : QStringLiteral("#252525");
-    const QString chrome = dark ? QStringLiteral("#1D1D1D") : QStringLiteral("#E6E6E6");
-    const QString edge = dark ? QStringLiteral("#171717") : QStringLiteral("#C8C8C8");
-    const QString accent = dark ? QStringLiteral("#22C9D0") : QStringLiteral("#0078D7");
-    const QString accentSurface = dark ? QStringLiteral("#24484B") : QStringLiteral("#CCE4F7");
-    const QString menuSurface = dark ? QStringLiteral("#252525") : QStringLiteral("#E6E6E6");
-    const QString border = dark ? QStringLiteral("#484848") : QStringLiteral("#C8C8C8");
-    const QString hover = dark ? QStringLiteral("#393939") : QStringLiteral("#FFFFFF");
-    const QString tabSurface = dark ? QStringLiteral("#252525") : QStringLiteral("#E6E6E6");
-    const QString tabPane = dark ? QStringLiteral("#303030") : QStringLiteral("#F0F0F0");
-    const QString tabActive = dark ? QStringLiteral("#373737") : QStringLiteral("#F0F0F0");
-    const QString inputSurface = dark ? QStringLiteral("#202020") : QStringLiteral("#FFFFFF");
-    const QString inputBorder = dark ? QStringLiteral("#474747") : QStringLiteral("#C8C8C8");
-    const QString selection = dark ? QStringLiteral("#365E62") : QStringLiteral("#CCE4F7");
-    const QString selectionText = dark ? QStringLiteral("#FFFFFF") : QStringLiteral("#202020");
-    const QString alternate = dark ? QStringLiteral("#2A2A2A") : QStringLiteral("#FFFFFF");
-    const QString button = dark ? QStringLiteral("#363636") : QStringLiteral("#E6E6E6");
-    const QString buttonHover = dark ? QStringLiteral("#454545") : QStringLiteral("#FFFFFF");
-    const QString buttonBorder = dark ? QStringLiteral("#505050") : QStringLiteral("#C8C8C8");
-    const QString primaryButton = dark ? QStringLiteral("#245257") : QStringLiteral("#CCE4F7");
-    const QString primaryHover = dark ? QStringLiteral("#2B666B") : QStringLiteral("#D9ECFA");
-    const QString muted = dark ? QStringLiteral("#AEB7BB") : QStringLiteral("#5B6570");
-    const QString statusSurface = dark ? QStringLiteral("#1D1D1D") : QStringLiteral("#F0F0F0");
-    const QString statusText = dark ? QStringLiteral("#B8B8B8") : QStringLiteral("#5F6770");
-    const QString hintSurface = dark ? QStringLiteral("#222222") : QStringLiteral("#FFFFFF");
-    const QString hintText = dark ? QStringLiteral("#B0B8BC") : QStringLiteral("#5F6B75");
-    const QString error = dark ? QStringLiteral("#F08A83") : QStringLiteral("#B42318");
+    const QString background = dark ? QStringLiteral("#151517") : QStringLiteral("#F2F2F4");
+    const QString text = dark ? QStringLiteral("#F1F1F3") : QStringLiteral("#202024");
+    const QString chrome = dark ? QStringLiteral("#0C0C0E") : QStringLiteral("#E7E7EA");
+    const QString edge = dark ? QStringLiteral("#080809") : QStringLiteral("#CECED3");
+    const QString accent = dark ? QStringLiteral("#FF303A") : QStringLiteral("#D41420");
+    const QString accentSurface = dark ? QStringLiteral("#451A1F") : QStringLiteral("#FFE4E6");
+    const QString menuSurface = dark ? QStringLiteral("#1C1C20") : QStringLiteral("#F7F7F8");
+    const QString border = dark ? QStringLiteral("#37373C") : QStringLiteral("#D4D4D8");
+    const QString hover = dark ? QStringLiteral("#2B2B30") : QStringLiteral("#FFFFFF");
+    const QString tabSurface = dark ? QStringLiteral("#1A1A1D") : QStringLiteral("#E8E8EB");
+    const QString tabPane = dark ? QStringLiteral("#151517") : QStringLiteral("#F3F3F5");
+    const QString tabActive = dark ? QStringLiteral("#232326") : QStringLiteral("#FFFFFF");
+    const QString inputSurface = dark ? QStringLiteral("#1C1C20") : QStringLiteral("#FFFFFF");
+    const QString inputBorder = dark ? QStringLiteral("#3A3A40") : QStringLiteral("#C8C8CE");
+    const QString selection = dark ? QStringLiteral("#1D3C57") : QStringLiteral("#D8EBFA");
+    const QString selectionText = dark ? QStringLiteral("#EAF5FF") : QStringLiteral("#164667");
+    const QString selectionBorder = dark ? QStringLiteral("#3278AE") : QStringLiteral("#78B6DF");
+    const QString alternate = dark ? QStringLiteral("#19191C") : QStringLiteral("#FFFFFF");
+    const QString button = dark ? QStringLiteral("#27272C") : QStringLiteral("#E9E9EC");
+    const QString buttonHover = dark ? QStringLiteral("#34343A") : QStringLiteral("#FFFFFF");
+    const QString buttonBorder = dark ? QStringLiteral("#414148") : QStringLiteral("#C5C5CB");
+    const QString primaryButton = dark ? QStringLiteral("#9B1720") : QStringLiteral("#FFE0E3");
+    const QString primaryHover = dark ? QStringLiteral("#C7212D") : QStringLiteral("#FFCCD0");
+    const QString muted = dark ? QStringLiteral("#ADADB3") : QStringLiteral("#64646C");
+    const QString statusSurface = dark ? QStringLiteral("#0E0E10") : QStringLiteral("#E9E9EC");
+    const QString statusText = dark ? QStringLiteral("#B3B3BA") : QStringLiteral("#64646C");
+    const QString hintSurface = dark ? QStringLiteral("#1D1D20") : QStringLiteral("#FBFBFC");
+    const QString hintText = dark ? QStringLiteral("#BEBEC3") : QStringLiteral("#62626A");
+    const QString error = dark ? QStringLiteral("#FF8087") : QStringLiteral("#B42318");
     const QString success = dark ? QStringLiteral("#65D3A3") : QStringLiteral("#1E6B50");
-    const QString groupBorder = dark ? QStringLiteral("#414141") : QStringLiteral("#C8C8C8");
-    const QString separator = dark ? QStringLiteral("#4B4B4B") : QStringLiteral("#C8C8C8");
+    const QString groupBorder = dark ? QStringLiteral("#3D3D43") : QStringLiteral("#CDCDD2");
+    const QString separator = dark ? QStringLiteral("#3B3B41") : QStringLiteral("#D1D1D6");
 
     const QString styleSheet = QStringLiteral(R"(
         QMainWindow, QWidget { background:%1; color:%2; font-family:"Segoe UI", sans-serif; font-size:9pt; }
+        QFrame#brandCard { background:%7; border:1px solid %8; border-left:3px solid %5; border-radius:10px; }
+        QLabel#brandMark { background:#000000; border:1px solid %8; border-radius:7px; }
+        QLabel#brandTitle { color:%2; font-size:10pt; font-weight:800; }
+        QLabel#brandCaption { color:%5; font-size:7pt; font-weight:700; letter-spacing:1px; }
         QMenuBar, QToolBar { background:%3; color:%2; border:1px solid %4; }
         QMenuBar::item { padding:4px 8px; }
         QMenuBar::item:selected, QMenu::item:selected { background:%6; color:%16; border:1px solid %5; }
         QMenu { background:%7; color:%2; border:1px solid %8; }
         QMenu::item { padding:6px 24px 6px 10px; }
+        QToolTip { background:%7; color:%2; border:1px solid %8; padding:5px 7px; }
         QToolBar { spacing:0; padding:0; border-bottom:1px solid %4; }
         QToolBar QToolButton { background:transparent; color:%2; border:1px solid transparent; padding:3px; }
         QToolBar QToolButton:hover { background:%9; border-color:%8; }
@@ -403,15 +438,20 @@ void MainWindow::applyTheme(bool dark)
         QTabWidget::pane { background:%11; border:1px solid %4; }
         QTabBar::tab { background:%10; color:%2; border:1px solid %8; padding:5px 14px; margin-right:1px; }
         QTabBar::tab:selected { background:%12; color:%2; border-bottom-color:%12; }
-        QToolButton#ribbonButton { background:%1; color:%2; border:1px solid transparent; padding:2px; }
+        QToolButton#ribbonButton { background:%1; color:%2; border:1px solid transparent; border-radius:6px; padding:4px; min-width:40px; max-width:48px; min-height:42px; }
         QToolButton#ribbonButton:hover { background:%9; border-color:%8; }
         QToolButton#ribbonButton:checked { background:%6; color:%16; border:1px solid %5; }
+        QLineEdit#commandSearch { min-height:28px; padding:4px 10px; border-radius:7px; }
+        QLineEdit#commandSearch:focus { border:1px solid %5; }
+        QListView { background:%7; color:%2; border:1px solid %8; padding:4px; }
+        QListView::item { padding:5px 8px; }
+        QListView::item:selected { background:%15; color:%16; }
         QDockWidget { border:1px solid %4; }
         QDockWidget::title { background:%7; color:%2; padding:6px 8px; border-bottom:1px solid %8; font-weight:600; }
         QLineEdit, QComboBox, QDoubleSpinBox, QTreeWidget, QTableWidget { background:%13; color:%2; border:1px solid %14; padding:4px 6px; selection-background-color:%15; selection-color:%16; }
         QTreeWidget, QTableWidget { background:%7; alternate-background-color:%17; padding:2px; }
         QTreeWidget::item, QTableWidget::item { padding:4px; }
-        QTreeWidget::item:selected, QTableWidget::item:selected, QAbstractItemView::item:selected { background:%15; color:%16; border:1px solid %5; }
+        QTreeWidget::item:selected, QTableWidget::item:selected, QAbstractItemView::item:selected { background:%15; color:%16; border:1px solid %32; }
         QPushButton { background:%18; color:%2; border:1px solid %20; padding:6px 9px; }
         QPushButton:hover { background:%19; border-color:%5; }
         QPushButton#accentButton { background:%21; color:%16; border-color:%5; font-weight:700; }
@@ -432,11 +472,11 @@ void MainWindow::applyTheme(bool dark)
         .arg(border).arg(hover).arg(tabSurface).arg(tabPane).arg(tabActive).arg(inputSurface).arg(inputBorder)
         .arg(selection).arg(selectionText).arg(alternate).arg(button).arg(buttonHover).arg(buttonBorder)
         .arg(primaryButton).arg(primaryHover).arg(muted).arg(statusSurface).arg(statusText).arg(hintSurface)
-        .arg(hintText).arg(error).arg(success).arg(groupBorder).arg(separator);
+        .arg(hintText).arg(error).arg(success).arg(groupBorder).arg(separator).arg(selectionBorder);
     setStyleSheet(styleSheet);
 
     if (viewport_)
-        viewport_->setDarkTheme(darkTheme_);
+        viewport_->setDarkTheme(viewportDarkTheme_);
     for (QAction* action : findChildren<QAction*>()) {
         const QString iconName = action->property("ribbonIconName").toString();
         if (!iconName.isEmpty())
@@ -469,6 +509,7 @@ void MainWindow::createInterface()
     setCentralWidget(viewport_);
     createProjectDock();
     createInspectorDock();
+    splitDockWidget(projectDock_, inspectorDock_, Qt::Vertical);
 
     coordinateLabel_ = new QLabel(QStringLiteral("X 0.00   Y 0.00   Z 0.00 мм"), this);
     objectCountLabel_ = new QLabel(QStringLiteral("0 объектов"), this);
@@ -486,8 +527,36 @@ void MainWindow::createProjectDock()
 
     auto* panel = new QWidget(dock);
     auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(7, 7, 7, 7);
-    layout->setSpacing(6);
+    layout->setContentsMargins(9, 10, 9, 9);
+    layout->setSpacing(8);
+
+    auto* brandCard = new QFrame(panel);
+    brandCard->setObjectName(QStringLiteral("brandCard"));
+    auto* brandLayout = new QHBoxLayout(brandCard);
+    brandLayout->setContentsMargins(8, 8, 8, 8);
+    brandLayout->setSpacing(10);
+    auto* brandMark = new QLabel(brandCard);
+    brandMark->setObjectName(QStringLiteral("brandMark"));
+    brandMark->setFixedSize(50, 50);
+    brandMark->setAlignment(Qt::AlignCenter);
+    brandMark->setAccessibleName(QStringLiteral("Логотип AoSCAD"));
+    const QString brandPath = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("aos.png"));
+    const QPixmap brandPixmap(brandPath);
+    if (!brandPixmap.isNull())
+        brandMark->setPixmap(brandPixmap.scaled(QSize(48, 48), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    auto* brandCopy = new QWidget(brandCard);
+    auto* brandCopyLayout = new QVBoxLayout(brandCopy);
+    brandCopyLayout->setContentsMargins(0, 0, 0, 0);
+    brandCopyLayout->setSpacing(3);
+    auto* brandTitle = new QLabel(QStringLiteral("AoSCAD Studio"), brandCopy);
+    brandTitle->setObjectName(QStringLiteral("brandTitle"));
+    auto* brandCaption = new QLabel(QStringLiteral("PARAMETRIC CAD · MM"), brandCopy);
+    brandCaption->setObjectName(QStringLiteral("brandCaption"));
+    brandCopyLayout->addWidget(brandTitle);
+    brandCopyLayout->addWidget(brandCaption);
+    brandLayout->addWidget(brandMark);
+    brandLayout->addWidget(brandCopy, 1);
+    layout->addWidget(brandCard);
 
     projectName_ = new QLineEdit(document_.name, panel);
     projectName_->setPlaceholderText(QStringLiteral("Название проекта"));
@@ -719,7 +788,7 @@ void MainWindow::createInspectorDock()
     scrollArea->setFrameShape(QFrame::NoFrame);
     scrollArea->setWidget(panel);
     dock->setWidget(scrollArea);
-    addDockWidget(Qt::RightDockWidgetArea, dock);
+    addDockWidget(Qt::LeftDockWidgetArea, dock);
 
     connect(objectName_, &QLineEdit::editingFinished, this, [this] {
         const int index = selectedIndex();
@@ -824,15 +893,14 @@ void MainWindow::createMenusAndRibbon()
 {
     auto* fileMenu = menuBar()->addMenu(QStringLiteral("Файл"));
     auto* editMenu = menuBar()->addMenu(QStringLiteral("Правка"));
-    auto* selectionMenu = menuBar()->addMenu(QStringLiteral("Выделить"));
+    QMenu* selectionMenu = nullptr;
+    QMenu* managementMenu = nullptr;
     auto* viewMenu = menuBar()->addMenu(QStringLiteral("Вид"));
     auto* sketchMenu = menuBar()->addMenu(QStringLiteral("Эскиз"));
     auto* modelingMenu = menuBar()->addMenu(QStringLiteral("Моделирование"));
-    auto* appearanceMenu = menuBar()->addMenu(QStringLiteral("Оформление"));
-    auto* diagnosticsMenu = menuBar()->addMenu(QStringLiteral("Диагностика"));
-    auto* managementMenu = menuBar()->addMenu(QStringLiteral("Управление"));
-    auto* settingsMenu = menuBar()->addMenu(QStringLiteral("Настройка"));
-    auto* applicationsMenu = menuBar()->addMenu(QStringLiteral("Приложения"));
+    auto* diagnosticsMenu = modelingMenu->addMenu(QStringLiteral("Диагностика"));
+    auto* settingsMenu = menuBar()->addMenu(QStringLiteral("Настройки"));
+    auto* appearanceMenu = settingsMenu->addMenu(QStringLiteral("Оформление"));
     auto* windowMenu = menuBar()->addMenu(QStringLiteral("Окно"));
     auto* helpMenu = menuBar()->addMenu(QStringLiteral("Справка"));
 
@@ -840,7 +908,7 @@ void MainWindow::createMenusAndRibbon()
     toolBar->setObjectName(QStringLiteral("ribbonHost"));
     toolBar->setMovable(false);
     toolBar->setFloatable(false);
-    toolBar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    toolBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     toolBar->setIconSize(QSize(24, 24));
     ribbonTabs_ = new QTabWidget(toolBar);
     ribbonTabs_->setObjectName(QStringLiteral("commandRibbon"));
@@ -849,6 +917,23 @@ void MainWindow::createMenusAndRibbon()
     ribbonTabs_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     ribbonTabs_->setMinimumHeight(98);
     toolBar->addWidget(ribbonTabs_);
+
+    auto* commandSearch = new QLineEdit(toolBar);
+    commandSearch->setObjectName(QStringLiteral("commandSearch"));
+    commandSearch->setPlaceholderText(QStringLiteral("Поиск команд… · Ctrl+K"));
+    commandSearch->setAccessibleName(QStringLiteral("Поиск CAD-команд"));
+    commandSearch->setToolTip(QStringLiteral("Введите название команды и выберите действие из списка. Ctrl+K — перейти к поиску."));
+    commandSearch->setClearButtonEnabled(true);
+    commandSearch->setFixedWidth(235);
+    commandSearch->setMaximumHeight(34);
+    QAction* searchIconAction = commandSearch->addAction(makeRibbonIcon(QStringLiteral("search"), darkTheme_),
+                                                        QLineEdit::LeadingPosition);
+    searchIconAction->setProperty("ribbonIconName", QStringLiteral("search"));
+    searchIconAction->setToolTip(QStringLiteral("Поиск команд"));
+    connect(searchIconAction, &QAction::triggered, this, [commandSearch] {
+        commandSearch->setFocus(Qt::MouseFocusReason);
+    });
+    toolBar->addWidget(commandSearch);
 
     QAction* newAction = fileMenu->addAction(QStringLiteral("Новый проект"));
     newAction->setShortcut(QKeySequence::New);
@@ -881,6 +966,9 @@ void MainWindow::createMenusAndRibbon()
     duplicateAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+D")));
     QAction* deleteAction = editMenu->addAction(QStringLiteral("Удалить объект"));
     deleteAction->setShortcut(QKeySequence::Delete);
+    editMenu->addSeparator();
+    selectionMenu = editMenu->addMenu(QStringLiteral("Инструмент выбора"));
+    managementMenu = editMenu->addMenu(QStringLiteral("Преобразования"));
 
     auto* toolGroup = new QActionGroup(this);
     toolGroup->setExclusive(true);
@@ -959,9 +1047,13 @@ void MainWindow::createMenusAndRibbon()
     QAction* topAction = viewMenu->addAction(QStringLiteral("Сверху"));
     QAction* frontAction = viewMenu->addAction(QStringLiteral("Спереди"));
     QAction* rightAction = viewMenu->addAction(QStringLiteral("Справа"));
-    QAction* gridAction = settingsMenu->addAction(QStringLiteral("Показать сетку"));
+    viewMenu->addSeparator();
+    QAction* gridAction = viewMenu->addAction(QStringLiteral("Показать сетку"));
     gridAction->setCheckable(true);
     gridAction->setChecked(false);
+    QAction* viewportBackgroundAction = viewMenu->addAction(QStringLiteral("Тёмный фон 3D-вида"));
+    viewportBackgroundAction->setCheckable(true);
+    viewportBackgroundAction->setChecked(viewportDarkTheme_);
 
     QAction* objectAppearanceAction = appearanceMenu->addAction(QStringLiteral("Цвет и материал объекта…"));
     QAction* projectSettingsAction = settingsMenu->addAction(QStringLiteral("Параметры проекта…"));
@@ -981,10 +1073,19 @@ void MainWindow::createMenusAndRibbon()
     windowMenu->addAction(projectDockAction);
     windowMenu->addAction(propertiesAction);
 
-    QAction* updateAction = applicationsMenu->addAction(QStringLiteral("Проверить обновления…"));
+    QAction* updateAction = helpMenu->addAction(QStringLiteral("Проверить обновления…"));
+    helpMenu->addSeparator();
     QAction* compatibilityAction = helpMenu->addAction(QStringLiteral("Форматы и совместимость CAD"));
     helpMenu->addSeparator();
     QAction* aboutAction = helpMenu->addAction(QStringLiteral("О программе AoSCAD Studio"));
+    helpMenu->addSeparator();
+    auto* focusSearchAction = helpMenu->addAction(QStringLiteral("Поиск команд…"));
+    focusSearchAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+    focusSearchAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(focusSearchAction, &QAction::triggered, this, [commandSearch] {
+        commandSearch->setFocus(Qt::ShortcutFocusReason);
+        commandSearch->selectAll();
+    });
 
     const auto setRibbonIcon = [this](QAction* action, const QString& iconName, const QString& ribbonText) {
         action->setIcon(makeRibbonIcon(iconName, darkTheme_));
@@ -1013,10 +1114,22 @@ void MainWindow::createMenusAndRibbon()
     setRibbonIcon(booleanUnionAction, QStringLiteral("union"), QStringLiteral("Объединить"));
     setRibbonIcon(booleanCutAction, QStringLiteral("cut"), QStringLiteral("Вычесть"));
     setRibbonIcon(booleanCommonAction, QStringLiteral("common"), QStringLiteral("Пересечь"));
-    setRibbonIcon(patternXAction, QStringLiteral("pattern"), QStringLiteral("Массив X"));
+    setRibbonIcon(holeXAction, QStringLiteral("cylinder"), QStringLiteral("Отверстие X"));
+    setRibbonIcon(holeYAction, QStringLiteral("cylinder"), QStringLiteral("Отверстие Y"));
+    setRibbonIcon(holeZAction, QStringLiteral("cylinder"), QStringLiteral("Отверстие Z"));
+    setRibbonIcon(intersectionAction, QStringLiteral("common"), QStringLiteral("Пересечение"));
+    setRibbonIcon(patternXAction, QStringLiteral("pattern"), QStringLiteral("Линейный X"));
+    setRibbonIcon(patternYAction, QStringLiteral("pattern"), QStringLiteral("Линейный Y"));
+    setRibbonIcon(patternZAction, QStringLiteral("pattern"), QStringLiteral("Линейный Z"));
+    setRibbonIcon(circularPatternXAction, QStringLiteral("pattern"), QStringLiteral("Круговой X"));
+    setRibbonIcon(circularPatternYAction, QStringLiteral("pattern"), QStringLiteral("Круговой Y"));
+    setRibbonIcon(circularPatternZAction, QStringLiteral("pattern"), QStringLiteral("Круговой Z"));
     setRibbonIcon(mirrorXYAction, QStringLiteral("mirror"), QStringLiteral("Зеркало XY"));
+    setRibbonIcon(mirrorYZAction, QStringLiteral("mirror"), QStringLiteral("Зеркало YZ"));
+    setRibbonIcon(mirrorZXAction, QStringLiteral("mirror"), QStringLiteral("Зеркало ZX"));
     setRibbonIcon(fitAction, QStringLiteral("fit"), QStringLiteral("Вписать"));
     setRibbonIcon(gridAction, QStringLiteral("grid"), QStringLiteral("Сетка"));
+    setRibbonIcon(viewportBackgroundAction, QStringLiteral("background"), QStringLiteral("Фон 3D-вида"));
     setRibbonIcon(isoAction, QStringLiteral("iso"), QStringLiteral("Изометрия"));
     setRibbonIcon(topAction, QStringLiteral("top"), QStringLiteral("Сверху"));
     setRibbonIcon(frontAction, QStringLiteral("front"), QStringLiteral("Спереди"));
@@ -1042,14 +1155,26 @@ void MainWindow::createMenusAndRibbon()
         for (QAction* action : actions) {
             auto* button = new QToolButton(group);
             button->setDefaultAction(action);
-            const QString ribbonText = action->property("ribbonText").toString();
-            if (!ribbonText.isEmpty())
-                button->setText(ribbonText);
+            QString label = action->property("ribbonText").toString().trimmed();
+            if (label.isEmpty()) {
+                label = action->text();
+                label.remove(QLatin1Char('&'));
+                label = label.simplified();
+            }
+            const QString shortcut = action->shortcut().toString(QKeySequence::NativeText);
+            const QString helpText = shortcut.isEmpty()
+                ? label
+                : QStringLiteral("%1 · %2").arg(label, shortcut);
+            action->setStatusTip(helpText);
+            button->setToolTip(helpText);
+            button->setAccessibleName(label);
+            button->setAccessibleDescription(helpText);
             button->setObjectName(QStringLiteral("ribbonButton"));
-            button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-            button->setIconSize(QSize(21, 21));
-            button->setMinimumSize(66, 54);
-            button->setMaximumWidth(90);
+            button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            button->setIconSize(QSize(24, 24));
+            button->setMinimumSize(44, 44);
+            button->setMaximumSize(50, 50);
+            button->setAutoRaise(true);
             buttons->addWidget(button);
         }
         auto* caption = new QLabel(title, group);
@@ -1069,15 +1194,18 @@ void MainWindow::createMenusAndRibbon()
 
     QHBoxLayout* modelLayout = nullptr;
     QWidget* modelPage = createRibbonPage(QStringLiteral("Модель"), modelLayout);
-    addRibbonGroup(modelPage, modelLayout, QStringLiteral("Проект"), {newAction, openAction, importAction, saveAction});
-    addRibbonSeparator(modelPage, modelLayout);
-    addRibbonGroup(modelPage, modelLayout, QStringLiteral("История"), {undoAction_, redoAction_});
-    addRibbonSeparator(modelPage, modelLayout);
     addRibbonGroup(modelPage, modelLayout, QStringLiteral("Тело"),
                    {boxAction, cylinderAction, sphereAction, coneAction, torusAction});
     addRibbonSeparator(modelPage, modelLayout);
     addRibbonGroup(modelPage, modelLayout, QStringLiteral("Редактирование"), {duplicateAction, deleteAction});
     modelLayout->addStretch(1);
+
+    QHBoxLayout* projectLayout = nullptr;
+    QWidget* projectPage = createRibbonPage(QStringLiteral("Проект"), projectLayout);
+    addRibbonGroup(projectPage, projectLayout, QStringLiteral("Файл"), {newAction, openAction, importAction, saveAction});
+    addRibbonSeparator(projectPage, projectLayout);
+    addRibbonGroup(projectPage, projectLayout, QStringLiteral("История"), {undoAction_, redoAction_});
+    projectLayout->addStretch(1);
 
     QHBoxLayout* sketchLayout = nullptr;
     QWidget* sketchPage = createRibbonPage(QStringLiteral("Эскиз"), sketchLayout);
@@ -1087,21 +1215,41 @@ void MainWindow::createMenusAndRibbon()
     sketchLayout->addStretch(1);
 
     QHBoxLayout* transformLayout = nullptr;
-    QWidget* transformPage = createRibbonPage(QStringLiteral("Преобразования"), transformLayout);
-    addRibbonGroup(transformPage, transformLayout, QStringLiteral("Инструменты"),
-                   {selectAction, moveAction, rotateAction, scaleAction, measureAction});
+    QWidget* transformPage = createRibbonPage(QStringLiteral("Инструменты"), transformLayout);
+    addRibbonGroup(transformPage, transformLayout, QStringLiteral("Выбор и измерение"), {selectAction, measureAction});
     addRibbonSeparator(transformPage, transformLayout);
-    addRibbonGroup(transformPage, transformLayout, QStringLiteral("Обработка рёбер"), {filletAction, chamferAction});
-    addRibbonSeparator(transformPage, transformLayout);
-    addRibbonGroup(transformPage, transformLayout, QStringLiteral("Булевы операции"),
-                   {booleanUnionAction, booleanCutAction, booleanCommonAction});
-    addRibbonSeparator(transformPage, transformLayout);
-    addRibbonGroup(transformPage, transformLayout, QStringLiteral("Копирование"), {patternXAction, mirrorXYAction});
+    addRibbonGroup(transformPage, transformLayout, QStringLiteral("Положение тела"), {moveAction, rotateAction, scaleAction});
     transformLayout->addStretch(1);
+
+    QHBoxLayout* operationsLayout = nullptr;
+    QWidget* operationsPage = createRibbonPage(QStringLiteral("Моделирование"), operationsLayout);
+    addRibbonGroup(operationsPage, operationsLayout, QStringLiteral("Сквозное отверстие"), {holeXAction, holeYAction, holeZAction});
+    addRibbonSeparator(operationsPage, operationsLayout);
+    addRibbonGroup(operationsPage, operationsLayout, QStringLiteral("Булевы операции"),
+                   {booleanUnionAction, booleanCutAction, booleanCommonAction});
+    addRibbonSeparator(operationsPage, operationsLayout);
+    addRibbonGroup(operationsPage, operationsLayout, QStringLiteral("Обработка рёбер"), {filletAction, chamferAction});
+    operationsLayout->addStretch(1);
+
+    QHBoxLayout* patternsLayout = nullptr;
+    QWidget* patternsPage = createRibbonPage(QStringLiteral("Массивы и проверки"), patternsLayout);
+    addRibbonGroup(patternsPage, patternsLayout, QStringLiteral("Линейный массив"),
+                   {patternXAction, patternYAction, patternZAction});
+    addRibbonSeparator(patternsPage, patternsLayout);
+    addRibbonGroup(patternsPage, patternsLayout, QStringLiteral("Круговой массив"),
+                   {circularPatternXAction, circularPatternYAction, circularPatternZAction});
+    addRibbonSeparator(patternsPage, patternsLayout);
+    addRibbonGroup(patternsPage, patternsLayout, QStringLiteral("Зеркальная копия"),
+                   {mirrorXYAction, mirrorYZAction, mirrorZXAction});
+    addRibbonSeparator(patternsPage, patternsLayout);
+    addRibbonGroup(patternsPage, patternsLayout, QStringLiteral("Диагностика"), {intersectionAction});
+    patternsLayout->addStretch(1);
 
     QHBoxLayout* viewLayout = nullptr;
     QWidget* viewPage = createRibbonPage(QStringLiteral("Вид"), viewLayout);
-    addRibbonGroup(viewPage, viewLayout, QStringLiteral("Камера"), {fitAction, gridAction});
+    addRibbonGroup(viewPage, viewLayout, QStringLiteral("Камера"), {fitAction});
+    addRibbonSeparator(viewPage, viewLayout);
+    addRibbonGroup(viewPage, viewLayout, QStringLiteral("Отображение"), {gridAction, viewportBackgroundAction});
     addRibbonSeparator(viewPage, viewLayout);
     addRibbonGroup(viewPage, viewLayout, QStringLiteral("Стандартные виды"), {isoAction, topAction, frontAction, rightAction});
     viewLayout->addStretch(1);
@@ -1150,6 +1298,13 @@ void MainWindow::createMenusAndRibbon()
     connect(mirrorZXAction, &QAction::triggered, this, [this] { createMirrorFeature(QStringLiteral("ZX")); });
     connect(fitAction, &QAction::triggered, viewport_, &CadViewport::fitAll);
     connect(gridAction, &QAction::toggled, viewport_, &CadViewport::setGridVisible);
+    connect(viewportBackgroundAction, &QAction::toggled, this, [this](bool dark) {
+        viewportDarkTheme_ = dark;
+        if (viewport_)
+            viewport_->setDarkTheme(dark);
+        QSettings settings;
+        settings.setValue(QStringLiteral("appearance/viewportTheme"), dark ? QStringLiteral("dark") : QStringLiteral("light"));
+    });
     connect(darkThemeAction_, &QAction::triggered, this, [this] { applyTheme(true); });
     connect(lightThemeAction_, &QAction::triggered, this, [this] { applyTheme(false); });
     connect(isoAction, &QAction::triggered, this, [this] { viewport_->setStandardView(QStringLiteral("iso")); });
@@ -1165,6 +1320,53 @@ void MainWindow::createMenusAndRibbon()
     connect(updateAction, &QAction::triggered, this, [this] { launchUpdater(); });
     connect(compatibilityAction, &QAction::triggered, this, [this] { showCompatibilityHelp(); });
     connect(aboutAction, &QAction::triggered, this, [this] { showAbout(); });
+
+    QStringList commandNames;
+    QHash<QString, QAction*> commandActions;
+    for (QAction* action : findChildren<QAction*>()) {
+        if (!action || action->isSeparator() || action->menu())
+            continue;
+        QString label = action->text();
+        label.remove(QLatin1Char('&'));
+        label = label.simplified();
+        if (label.isEmpty())
+            continue;
+        const QString ribbonAlias = action->property("ribbonText").toString().simplified();
+        if (!ribbonAlias.isEmpty() && !label.contains(ribbonAlias, Qt::CaseInsensitive))
+            label += QStringLiteral(" · %1").arg(ribbonAlias);
+        if (const auto* parentMenu = qobject_cast<QMenu*>(action->parent())) {
+            const QString context = parentMenu->title().simplified();
+            if (!context.isEmpty() && !label.contains(context, Qt::CaseInsensitive))
+                label += QStringLiteral(" — %1").arg(context);
+        }
+        const QString shortcut = action->shortcut().toString(QKeySequence::NativeText);
+        if (!shortcut.isEmpty())
+            label += QStringLiteral(" [%1]").arg(shortcut);
+        if (commandActions.contains(label))
+            continue;
+        commandActions.insert(label, action);
+        commandNames.append(label);
+    }
+    commandNames.sort(Qt::CaseInsensitive);
+    auto* completer = new QCompleter(commandNames, commandSearch);
+    completer->setCaseSensitivity(Qt::CaseInsensitive);
+    completer->setFilterMode(Qt::MatchContains);
+    completer->setCompletionMode(QCompleter::PopupCompletion);
+    completer->setWrapAround(false);
+    commandSearch->setCompleter(completer);
+    connect(completer, QOverload<const QString&>::of(&QCompleter::activated), this,
+            [this, commandSearch, commandActions](const QString& label) {
+                QAction* action = commandActions.value(label, nullptr);
+                commandSearch->clear();
+                commandSearch->clearFocus();
+                if (!action)
+                    return;
+                if (action->isEnabled())
+                    action->trigger();
+                else
+                    statusBar()->showMessage(QStringLiteral("Команда недоступна для текущего выбора."), 2500);
+            });
+
 }
 
 void MainWindow::connectActions()
@@ -1605,10 +1807,15 @@ bool MainWindow::confirmSaveChanges()
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    if (confirmSaveChanges())
-        event->accept();
-    else
+    if (!confirmSaveChanges()) {
         event->ignore();
+        return;
+    }
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    settings.setValue(QStringLiteral("window/state"), saveState(2));
+    event->accept();
 }
 
 int MainWindow::selectedIndex() const

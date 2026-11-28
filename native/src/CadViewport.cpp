@@ -331,10 +331,10 @@ void CadViewport::paintGL()
 {
     const qreal ratio = devicePixelRatioF();
     glViewport(0, 0, qRound(width() * ratio), qRound(height() * ratio));
-    const QColor background = darkTheme_ ? QColor(QStringLiteral("#424242")) : QColor(QStringLiteral("#F3F5F7"));
-    const QColor selectionColor = darkTheme_ ? QColor(QStringLiteral("#22C9D0")) : QColor(QStringLiteral("#0078D7"));
-    const QColor selectionTextColor = darkTheme_ ? QColor(QStringLiteral("#C9F6F7")) : QColor(QStringLiteral("#005A9E"));
-    const QColor selectionFillColor = darkTheme_ ? QColor(34, 201, 208, 24) : QColor(0, 120, 215, 22);
+    const QColor background = darkTheme_ ? QColor(QStringLiteral("#151517")) : QColor(QStringLiteral("#F2F2F4"));
+    const QColor selectionColor = darkTheme_ ? QColor(QStringLiteral("#4DABF7")) : QColor(QStringLiteral("#1D74C9"));
+    const QColor selectionTextColor = darkTheme_ ? QColor(QStringLiteral("#D5EEFF")) : QColor(QStringLiteral("#164D7A"));
+    const QColor selectionFillColor = darkTheme_ ? QColor(77, 171, 247, 34) : QColor(29, 116, 201, 24);
     glClearColor(background.redF(), background.greenF(), background.blueF(), background.alphaF());
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (!shader_.isLinked())
@@ -347,7 +347,7 @@ void CadViewport::paintGL()
 
     if (gridVisible_ && gridBuffer_.isCreated() && !gridVertices_.empty()) {
         gridBuffer_.bind();
-        const QColor gridColor = darkTheme_ ? QColor(QStringLiteral("#5A5A5A")) : QColor(QStringLiteral("#D0D5DA"));
+        const QColor gridColor = darkTheme_ ? QColor(QStringLiteral("#45454A")) : QColor(QStringLiteral("#CBCBD0"));
         shader_.setUniformValue("uColor", colorVector(gridColor));
         shader_.setUniformValue("uLit", false);
         shader_.enableAttributeArray(0);
@@ -371,7 +371,7 @@ void CadViewport::paintGL()
                 continue;
             QColor color = batch.color;
             if (batch.objectIndex == selectedObject_)
-                color = darkTheme_ ? QColor(140, 184, 217) : QColor(0, 120, 215);
+                color = darkTheme_ ? QColor(83, 163, 232) : QColor(25, 102, 180);
             shader_.setUniformValue("uColor", colorVector(color));
             glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
         }
@@ -652,7 +652,7 @@ void CadViewport::rebuildGeometry()
         try {
             const std::vector<CadTriangle> previewTriangles = CadIO::triangulate(previewShape_);
             if (!previewTriangles.empty()) {
-                Batch batch{-2, static_cast<int>(vertices_.size()), 0, QColor(75, 224, 193, 88)};
+                Batch batch{-2, static_cast<int>(vertices_.size()), 0, QColor(255, 183, 77, 92)};
                 for (const CadTriangle& triangle : previewTriangles) {
                     vertices_.push_back(makeVertex(triangle.a, triangle.normal));
                     vertices_.push_back(makeVertex(triangle.b, triangle.normal));
@@ -661,7 +661,7 @@ void CadViewport::rebuildGeometry()
                 batch.vertexCount = static_cast<int>(vertices_.size()) - batch.firstVertex;
                 batches_.push_back(batch);
             }
-            appendEdges(previewShape_, -2, QColor(127, 255, 225, 235));
+            appendEdges(previewShape_, -2, QColor(255, 211, 110, 240));
         } catch (const Standard_Failure& error) {
             qWarning() << "Could not tessellate preview shape" << error.GetMessageString();
         } catch (const std::exception& error) {

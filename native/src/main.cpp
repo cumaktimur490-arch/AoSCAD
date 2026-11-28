@@ -5,10 +5,11 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QIcon>
+#include <QSize>
 #include <QSurfaceFormat>
 
 #ifndef AOSCAD_VERSION
-#define AOSCAD_VERSION "0.6.0"
+#define AOSCAD_VERSION "0.7.0"
 #endif
 
 namespace {
@@ -62,9 +63,21 @@ int main(int argc, char* argv[])
     QCoreApplication::setApplicationVersion(QString::fromLatin1(AOSCAD_VERSION));
     configureOpenCascadeResources();
 
-    const QString iconPath = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("assets/icon.png"));
-    if (QFileInfo::exists(iconPath))
-        application.setWindowIcon(QIcon(iconPath));
+    const QString appDirectory = QCoreApplication::applicationDirPath();
+    QIcon appIcon;
+    const QString logoPath = QDir(appDirectory).filePath(QStringLiteral("aos.png"));
+    const QString smallIconPath = QDir(appDirectory).filePath(QStringLiteral("iconCAD.png"));
+    if (QFileInfo::exists(logoPath))
+        appIcon.addFile(logoPath);
+    if (QFileInfo::exists(smallIconPath))
+        appIcon.addFile(smallIconPath, QSize(16, 16));
+    if (appIcon.isNull()) {
+        const QString fallbackIconPath = QDir(appDirectory).filePath(QStringLiteral("assets/icon.png"));
+        if (QFileInfo::exists(fallbackIconPath))
+            appIcon.addFile(fallbackIconPath);
+    }
+    if (!appIcon.isNull())
+        application.setWindowIcon(appIcon);
 
     MainWindow window;
     window.show();
