@@ -9,7 +9,7 @@
 #include <QSurfaceFormat>
 
 #ifndef AOSCAD_VERSION
-#define AOSCAD_VERSION "0.7.0"
+#define AOSCAD_VERSION "0.8.0"
 #endif
 
 namespace {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(AoSCADStudio VERSION 0.7.0 LANGUAGES CXX)
+project(AoSCADStudio VERSION 0.8.0 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)
