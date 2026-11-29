@@ -11,12 +11,14 @@
 
 #include <QDebug>
 #include <QFont>
+#include <QFontMetrics>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLShader>
 #include <QPainter>
 #include <QPolygonF>
+#include <QSizeF>
 #include <QVector4D>
 #include <QWheelEvent>
 #include <QtMath>
@@ -511,6 +513,133 @@ void CadViewport::paintGL()
         }
     }
 
+    if (document_ && selectedObject_ >= 0 && static_cast<std::size_t>(selectedObject_) < document_->objects.size()) {
+        const CadObject& sketch = document_->objects[static_cast<std::size_t>(selectedObject_)];
+        const bool sketchEditable = sketch.featureType == QStringLiteral("sketch") && sketch.visible && !sketch.suppressed;
+        const bool rectangle = sketchEditable && sketch.primitiveType == QStringLiteral("sketch-rectangle") &&
+                               sketch.primitiveParameters.size() == 2;
+        const bool circle = sketchEditable && sketch.primitiveType == QStringLiteral("sketch-circle") &&
+                            sketch.primitiveParameters.size() == 1;
+        if (rectangle || circle) {
+            const QFont originalFont = painter.font();
+            QFont dimensionFont = originalFont;
+            dimensionFont.setPointSizeF(8.0);
+            dimensionFont.setBold(true);
+            painter.setFont(dimensionFont);
+
+            const QColor dimensionColor = darkTheme_ ? QColor(QStringLiteral("#70C5FF")) : QColor(QStringLiteral("#176EB2"));
+            const QColor dimensionText = darkTheme_ ? QColor(QStringLiteral("#F0F8FF")) : QColor(QStringLiteral("#17364D"));
+            const QColor dimensionSurface = darkTheme_ ? QColor(20, 29, 38, 232) : QColor(255, 255, 255, 238);
+            const QColor dimensionBorder = darkTheme_ ? QColor(95, 157, 202, 210) : QColor(68, 131, 174, 190);
+            const QString plane = sketch.sketchPlane;
+            const auto projectSketchPoint = [this, &projectPoint, &plane](const QVector2D& local, QPointF& screen) {
+                return projectPoint(cadSketchPointToWorld(plane, local), screen);
+            };
+            const auto drawDimensionLabel = [&painter, &dimensionFont, &dimensionText,
+                                             &dimensionSurface, &dimensionBorder](const QPointF& center, const QString& text) {
+                painter.setFont(dimensionFont);
+                const QFontMetrics metrics(dimensionFont);
+                const QSizeF size(metrics.horizontalAdvance(text) + 12.0, metrics.height() + 7.0);
+                const QRectF box(center.x() - size.width() * 0.5, center.y() - size.height() * 0.5,
+                                 size.width(), size.height());
+                painter.setPen(QPen(dimensionBorder, 1.0));
+                painter.setBrush(dimensionSurface);
+                painter.drawRoundedRect(box, 4.0, 4.0);
+                painter.setPen(dimensionText);
+                painter.drawText(box, Qt::AlignCenter, text);
+            };
+            const auto drawDimensionLine = [&painter, &dimensionColor](QPointF start, QPointF end) {
+                const QPointF delta = end - start;
+                const qreal length = std::hypot(delta.x(), delta.y());
+                if (length < 1.0)
+                    return;
+                const QPointF unit = delta / length;
+                const QPointF side(-unit.y(), unit.x());
+                painter.setPen(QPen(dimensionColor, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawLine(start, end);
+                painter.drawLine(start, start + unit * 7.0 + side * 3.0);
+                painter.drawLine(start, start + unit * 7.0 - side * 3.0);
+                painter.drawLine(end, end - unit * 7.0 + side * 3.0);
+                painter.drawLine(end, end - unit * 7.0 - side * 3.0);
+            };
+
+            if (rectangle) {
+                const float profileWidth = static_cast<float>(sketch.primitiveParameters[0]);
+                const float profileHeight = static_cast<float>(sketch.primitiveParameters[1]);
+                const QVector2D p0 = sketch.sketchOrigin;
+                const QVector2D p1 = p0 + QVector2D(profileWidth, 0.0F);
+                const QVector2D p2 = p0 + QVector2D(profileWidth, profileHeight);
+                const QVector2D p3 = p0 + QVector2D(0.0F, profileHeight);
+                QPointF s0, s1, s2, s3, center;
+                if (projectSketchPoint(p0, s0) && projectSketchPoint(p1, s1) &&
+                    projectSketchPoint(p2, s2) && projectSketchPoint(p3, s3) &&
+                    projectSketchPoint(p0 + QVector2D(profileWidth * 0.5F, profileHeight * 0.5F), center)) {
+                    const QPointF widthMid = (s0 + s1) * 0.5;
+                    QPointF widthNormal = widthMid - center;
+                    const qreal widthNormalLength = std::hypot(widthNormal.x(), widthNormal.y());
+                    if (widthNormalLength > 0.1) {
+                        widthNormal /= widthNormalLength;
+                        const QPointF widthOffset = widthNormal * 22.0;
+                        const QPointF widthStart = s0 + widthOffset;
+                        const QPointF widthEnd = s1 + widthOffset;
+                        painter.setPen(QPen(dimensionColor, 1.0));
+                        painter.drawLine(s0, widthStart);
+                        painter.drawLine(s1, widthEnd);
+                        drawDimensionLine(widthStart, widthEnd);
+                        drawDimensionLabel((widthStart + widthEnd) * 0.5 + widthNormal * 11.0,
+                                           QStringLiteral("W %1 мм").arg(profileWidth, 0, 'g', 5));
+                    }
+                    const QPointF heightMid = (s3 + s0) * 0.5;
+                    QPointF heightNormal = heightMid - center;
+                    const qreal heightNormalLength = std::hypot(heightNormal.x(), heightNormal.y());
+                    if (heightNormalLength > 0.1) {
+                        heightNormal /= heightNormalLength;
+                        const QPointF heightOffset = heightNormal * 22.0;
+                        const QPointF heightStart = s3 + heightOffset;
+                        const QPointF heightEnd = s0 + heightOffset;
+                        painter.setPen(QPen(dimensionColor, 1.0));
+                        painter.drawLine(s3, heightStart);
+                        painter.drawLine(s0, heightEnd);
+                        drawDimensionLine(heightStart, heightEnd);
+                        drawDimensionLabel((heightStart + heightEnd) * 0.5 + heightNormal * 11.0,
+                                           QStringLiteral("H %1 мм").arg(profileHeight, 0, 'g', 5));
+                    }
+                    QStringList constraintBadges{QStringLiteral("H × 2"), QStringLiteral("V × 2"), QStringLiteral("Замкнут")};
+                    if (sketch.sketchConstraints.contains(QStringLiteral("equal-width-height")))
+                        constraintBadges.push_back(QStringLiteral("W = H"));
+                    if (sketch.sketchConstraints.contains(QStringLiteral("origin-coincident")))
+                        constraintBadges.push_back(QStringLiteral("Начало"));
+                    drawDimensionLabel(QPointF((s2.x() + s3.x()) * 0.5, std::min(s2.y(), s3.y()) - 22.0),
+                                       constraintBadges.join(QStringLiteral("  ·  ")));
+                }
+            } else {
+                const QVector2D center = sketch.sketchOrigin;
+                const QVector2D edge = center + QVector2D(static_cast<float>(sketch.primitiveParameters[0]), 0.0F);
+                QPointF screenCenter, screenEdge;
+                if (projectSketchPoint(center, screenCenter) && projectSketchPoint(edge, screenEdge)) {
+                    const QPointF midpoint = (screenCenter + screenEdge) * 0.5;
+                    const QPointF delta = screenEdge - screenCenter;
+                    const qreal length = std::hypot(delta.x(), delta.y());
+                    if (length > 0.1) {
+                        const QPointF normal(-delta.y() / length, delta.x() / length);
+                        const QPointF offset = normal * 16.0;
+                        drawDimensionLine(screenCenter + offset, screenEdge + offset);
+                        painter.setPen(QPen(dimensionColor, 1.0));
+                        painter.drawLine(screenCenter, screenCenter + offset);
+                        painter.drawLine(screenEdge, screenEdge + offset);
+                        drawDimensionLabel(midpoint + offset * 1.8,
+                                           QStringLiteral("R %1 мм").arg(sketch.primitiveParameters[0], 0, 'g', 5));
+                    }
+                    QStringList constraintBadges{QStringLiteral("Замкнут"), QStringLiteral("R задан")};
+                    if (sketch.sketchConstraints.contains(QStringLiteral("origin-coincident")))
+                        constraintBadges.push_back(QStringLiteral("Центр в (0, 0)"));
+                    drawDimensionLabel(screenCenter + QPointF(0.0, -28.0), constraintBadges.join(QStringLiteral("  ·  ")));
+                }
+            }
+            painter.setFont(originalFont);
+        }
+    }
+
     const QPointF triadOrigin(34.0, height() - 36.0);
     const QVector3D triadAxes[]{QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1)};
     const QColor triadColors[]{QColor(224, 82, 82), QColor(82, 190, 104), QColor(81, 151, 233)};
@@ -812,8 +941,20 @@ void CadViewport::beginObjectDrag(const QPoint& point)
     if (!document_ || selectedObject_ < 0 || static_cast<std::size_t>(selectedObject_) >= document_->objects.size())
         return;
     CadObject& object = document_->objects[static_cast<std::size_t>(selectedObject_)];
-    if (object.featureType == QStringLiteral("sketch"))
+    if (object.featureType == QStringLiteral("sketch")) {
+        if (tool_ != Tool::Move || object.sketchConstraints.contains(QStringLiteral("origin-coincident")))
+            return;
+        dragStartSketchOrigin_ = object.sketchOrigin;
+        dragPlanePoint_ = cadSketchPointToWorld(object.sketchPlane, object.sketchOrigin);
+        dragPlaneNormal_ = cadSketchPlaneNormal(object.sketchPlane);
+        if (!planeIntersection(point, dragPlanePoint_, dragPlaneNormal_, dragPlaneStart_))
+            return;
+        sketchDrag_ = true;
+        objectDrag_ = true;
+        objectChangedDuringDrag_ = false;
         return;
+    }
+    sketchDrag_ = false;
     dragStartPosition_ = object.position;
     dragStartRotation_ = object.rotation;
     dragStartScale_ = object.scale;
@@ -833,6 +974,24 @@ void CadViewport::updateObjectDrag(const QPoint& point)
     const float dx = static_cast<float>(point.x() - pressPosition_.x());
     const float dy = static_cast<float>(point.y() - pressPosition_.y());
     CadObject& object = document_->objects[static_cast<std::size_t>(selectedObject_)];
+
+    if (sketchDrag_) {
+        if (tool_ != Tool::Move)
+            return;
+        QVector3D current;
+        if (!planeIntersection(point, dragPlanePoint_, dragPlaneNormal_, current))
+            return;
+        const QVector2D localDelta = cadSketchPointFromWorld(object.sketchPlane, current - dragPlaneStart_);
+        const QVector2D newOrigin = snapSketchPoint(dragStartSketchOrigin_ + localDelta);
+        if ((newOrigin - object.sketchOrigin).lengthSquared() < 1.0e-6F)
+            return;
+        object.sketchOrigin = newOrigin;
+        object.parameterExpressions.insert(QStringLiteral("o0"), QString::number(newOrigin.x(), 'g', 12));
+        object.parameterExpressions.insert(QStringLiteral("o1"), QString::number(newOrigin.y(), 'g', 12));
+        objectChangedDuringDrag_ = true;
+        emit objectChanged(false);
+        return;
+    }
 
     if (tool_ == Tool::Move) {
         QVector3D current;
@@ -856,6 +1015,7 @@ void CadViewport::finishObjectDrag()
     if (!objectDrag_)
         return;
     objectDrag_ = false;
+    sketchDrag_ = false;
     if (objectChangedDuringDrag_)
         emit objectChanged(true);
     objectChangedDuringDrag_ = false;
@@ -1033,6 +1193,11 @@ void CadViewport::keyPressEvent(QKeyEvent* event)
     if (event->key() == Qt::Key_Escape && sketchTool_ != SketchTool::None) {
         cancelSketch();
         emit sketchFinished(QString(), QVector2D(), QVector2D());
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Escape && tool_ != Tool::Select) {
+        emit selectToolRequested();
         event->accept();
         return;
     }

@@ -47,6 +47,7 @@ public:
 
 signals:
     void selectionChanged(int objectIndex);
+    void selectToolRequested();
     void objectChanged(bool committed);
     void measurementCompleted(double distanceMm);
     void worldPositionChanged(const QVector3D& position);
@@ -118,10 +119,12 @@ private:
     Qt::MouseButton navigationButton_{Qt::NoButton};
     bool leftPressed_{false};
     bool objectDrag_{false};
+    bool sketchDrag_{false};
     bool objectChangedDuringDrag_{false};
     QPoint pressPosition_;
     QPoint lastPosition_;
     QVector3D dragStartPosition_;
+    QVector2D dragStartSketchOrigin_;
     QVector3D dragStartRotation_;
     QVector3D dragStartScale_;
     QVector3D dragPlaneStart_;

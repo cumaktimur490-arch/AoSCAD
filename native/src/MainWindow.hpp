@@ -44,9 +44,19 @@ private:
     QComboBox* material_{nullptr};
     QPushButton* colorButton_{nullptr};
     QGroupBox* primitiveGroup_{nullptr};
+    QGroupBox* sketchPositionGroup_{nullptr};
+    QGroupBox* sketchConstraintGroup_{nullptr};
     QTableWidget* variablesTable_{nullptr};
     QLabel* variablesErrorLabel_{nullptr};
     QLabel* sketchConstraintsLabel_{nullptr};
+    QLabel* sketchConstraintStatusLabel_{nullptr};
+    QLineEdit* sketchXField_{nullptr};
+    QLineEdit* sketchYField_{nullptr};
+    std::array<QLabel*, 2> sketchCoordinateLabels_{};
+    QCheckBox* sketchOriginCoincidentCheck_{nullptr};
+    QCheckBox* sketchEqualSidesCheck_{nullptr};
+    QPushButton* editSketchButton_{nullptr};
+    QAction* editSketchAction_{nullptr};
     QGroupBox* extrudeGroup_{nullptr};
     QLineEdit* extrudeLengthField_{nullptr};
     QCheckBox* symmetricExtrudeCheck_{nullptr};
@@ -69,6 +79,7 @@ private:
     QLabel* coordinateLabel_{nullptr};
     QAction* undoAction_{nullptr};
     QAction* redoAction_{nullptr};
+    std::array<QAction*, 5> toolActions_{};
     QAction* darkThemeAction_{nullptr};
     QAction* lightThemeAction_{nullptr};
     std::vector<CadDocument> history_;
@@ -115,6 +126,9 @@ private:
     void createMirrorFeature(const QString& plane);
     void startSketch(CadViewport::SketchTool tool);
     void createSketch(const QString& profileType, const QVector2D& origin, const QVector2D& size);
+    void editSketchPlacement();
+    void setSketchConstraint(const QString& constraint, bool enabled);
+    void beginSketchEdit();
     void beginExtrudeForSelectedSketch();
     void beginExtrudeEditForSelectedFeature();
     void beginExtrude(const QString& sketchId, const QString& targetId = {});

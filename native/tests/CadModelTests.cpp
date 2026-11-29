@@ -414,6 +414,46 @@ int main(int argc, char** argv)
         require(near(CadIO::analyzeShape(loaded.objects[1].shape).volumeMm3, 18000.0),
                 "round-trip B-Rep volume is incorrect");
 
+        CadDocument constrainedSketchDocument = makeParametricDocument();
+        CadObject& constrainedSketch = constrainedSketchDocument.objects[0];
+        constrainedSketch.parameterExpressions.insert(QStringLiteral("o0"), QStringLiteral("L / 10"));
+        constrainedSketch.parameterExpressions.insert(QStringLiteral("o1"), QStringLiteral("-L / 20"));
+        constrainedSketch.sketchConstraints.push_back(QStringLiteral("origin-coincident"));
+        constrainedSketch.sketchConstraints.push_back(QStringLiteral("equal-width-height"));
+        CadIO::recomputeParametricFeatures(constrainedSketchDocument);
+        require(constrainedSketchDocument.objects[0].sketchOrigin == QVector2D(0.0F, 0.0F) &&
+                    near(constrainedSketchDocument.objects[0].primitiveParameters[0], 60.0) &&
+                    near(constrainedSketchDocument.objects[0].primitiveParameters[1], 60.0) &&
+                    near(CadIO::analyzeShape(constrainedSketchDocument.objects[1].shape).volumeMm3, 36000.0),
+                "coincident-origin or equal-width-height sketch constraints were not applied to dependent features");
+
+        CadDocument anchoredSketchWithDormantFormula = makeParametricDocument();
+        anchoredSketchWithDormantFormula.objects[0].parameterExpressions.insert(QStringLiteral("o0"), QStringLiteral("UnknownVariable"));
+        anchoredSketchWithDormantFormula.objects[0].sketchConstraints.push_back(QStringLiteral("origin-coincident"));
+        CadIO::recomputeParametricFeatures(anchoredSketchWithDormantFormula);
+        require(anchoredSketchWithDormantFormula.objects[0].sketchOrigin == QVector2D(0.0F, 0.0F),
+                "a dormant position formula incorrectly overrode a coincident-origin constraint");
+
+        const QString constrainedSketchPath = temporaryDirectory.filePath(QStringLiteral("constrained-sketch.aoscad"));
+        CadIO::saveProject(constrainedSketchDocument, constrainedSketchPath);
+        CadDocument loadedConstrainedSketch = CadIO::loadProject(constrainedSketchPath);
+        require(loadedConstrainedSketch.objects[0].sketchConstraints.contains(QStringLiteral("origin-coincident")) &&
+                    loadedConstrainedSketch.objects[0].sketchConstraints.contains(QStringLiteral("equal-width-height")) &&
+                    loadedConstrainedSketch.objects[0].parameterExpressions.value(QStringLiteral("o0")) == QStringLiteral("L / 10") &&
+                    near(CadIO::analyzeShape(loadedConstrainedSketch.objects[1].shape).volumeMm3, 36000.0),
+                "sketch constraints or placement expressions did not survive project round-trip");
+        loadedConstrainedSketch.objects[0].sketchConstraints.removeAll(QStringLiteral("origin-coincident"));
+        CadIO::recomputeParametricFeatures(loadedConstrainedSketch);
+        require(loadedConstrainedSketch.objects[0].sketchOrigin == QVector2D(12.0F, -6.0F) &&
+                    near(loadedConstrainedSketch.objects[0].primitiveParameters[1], 60.0),
+                "placement formulas or square constraint did not restore after removing coincidence");
+        loadedConstrainedSketch.objects[0].parameterExpressions.insert(QStringLiteral("p0"), QStringLiteral("L / 3"));
+        CadIO::recomputeParametricFeatures(loadedConstrainedSketch);
+        require(near(loadedConstrainedSketch.objects[0].primitiveParameters[0], 40.0) &&
+                    near(loadedConstrainedSketch.objects[0].primitiveParameters[1], 40.0) &&
+                    near(CadIO::analyzeShape(loadedConstrainedSketch.objects[1].shape).volumeMm3, 16000.0),
+                "changing the square driving dimension did not update its dependent height and extrusion");
+
         const QString booleanProjectPath = temporaryDirectory.filePath(QStringLiteral("boolean-features.aoscad"));
         CadIO::saveProject(booleanDocument, booleanProjectPath);
         const CadDocument loadedBooleans = CadIO::loadProject(booleanProjectPath);

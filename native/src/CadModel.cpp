@@ -1411,7 +1411,33 @@ void CadIO::recomputeParametricFeatures(CadDocument& document)
             if (object.primitiveType != QStringLiteral("sketch-rectangle") &&
                 object.primitiveType != QStringLiteral("sketch-circle"))
                 throw CadError(QStringLiteral("Тип профиля эскиза «%1» не поддерживается.").arg(object.primitiveType));
-            const std::vector<double> parameters = evaluatedParameters(object, variableValues);
+
+            std::vector<double> parameters = evaluatedParameters(object, variableValues);
+            if (object.sketchConstraints.contains(QStringLiteral("equal-width-height"))) {
+                if (object.primitiveType != QStringLiteral("sketch-rectangle"))
+                    throw CadError(QStringLiteral("Ограничение равенства сторон применимо только к прямоугольнику."));
+                parameters[1] = parameters[0];
+            }
+
+            QVector2D origin = object.sketchOrigin;
+            const QString originXExpression = object.parameterExpressions.value(QStringLiteral("o0")).trimmed();
+            const QString originYExpression = object.parameterExpressions.value(QStringLiteral("o1")).trimmed();
+            const auto evaluateCoordinate = [&variableValues](const QString& expression) {
+                const float value = static_cast<float>(ExpressionParser::evaluate(expression, variableValues));
+                if (!std::isfinite(value))
+                    throw CadError(QStringLiteral("Координата эскиза выходит за допустимый диапазон."));
+                return value;
+            };
+            if (object.sketchConstraints.contains(QStringLiteral("origin-coincident"))) {
+                origin = QVector2D(0.0F, 0.0F);
+            } else {
+                if (!originXExpression.isEmpty())
+                    origin.setX(evaluateCoordinate(originXExpression));
+                if (!originYExpression.isEmpty())
+                    origin.setY(evaluateCoordinate(originYExpression));
+            }
+
+            object.sketchOrigin = origin;
             object.shape = makePrimitiveShape(object.primitiveType, parameters, object.sketchPlane, object.sketchOrigin);
             object.primitiveParameters = parameters;
         } else if (object.featureType == QStringLiteral("extrude")) {

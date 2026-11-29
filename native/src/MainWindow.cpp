@@ -708,14 +708,50 @@ void MainWindow::createInspectorDock()
         primitiveFields_[static_cast<std::size_t>(i)]->setPlaceholderText(QStringLiteral("число или формула"));
         primitiveLayout->addRow(primitiveLabels_[static_cast<std::size_t>(i)], primitiveFields_[static_cast<std::size_t>(i)]);
     }
+    primitiveGroup_->setTitle(QStringLiteral("Размеры профиля"));
     primitiveGroup_->setVisible(false);
     layout->addWidget(primitiveGroup_);
+
+    sketchPositionGroup_ = new QGroupBox(QStringLiteral("Положение эскиза · мм"), panel);
+    auto* sketchPositionLayout = new QFormLayout(sketchPositionGroup_);
+    sketchXField_ = new QLineEdit(sketchPositionGroup_);
+    sketchXField_->setPlaceholderText(QStringLiteral("число или формула"));
+    sketchXField_->setToolTip(QStringLiteral("Координата X начала прямоугольника или центра окружности на выбранной плоскости."));
+    sketchYField_ = new QLineEdit(sketchPositionGroup_);
+    sketchYField_->setPlaceholderText(QStringLiteral("число или формула"));
+    sketchCoordinateLabels_[0] = new QLabel(QStringLiteral("X"), sketchPositionGroup_);
+    sketchCoordinateLabels_[1] = new QLabel(QStringLiteral("Y"), sketchPositionGroup_);
+    sketchPositionLayout->addRow(sketchCoordinateLabels_[0], sketchXField_);
+    sketchPositionLayout->addRow(sketchCoordinateLabels_[1], sketchYField_);
+    sketchPositionGroup_->setVisible(false);
+    layout->addWidget(sketchPositionGroup_);
+
+    sketchConstraintGroup_ = new QGroupBox(QStringLiteral("Геометрические ограничения"), panel);
+    auto* sketchConstraintLayout = new QVBoxLayout(sketchConstraintGroup_);
+    sketchOriginCoincidentCheck_ = new QCheckBox(QStringLiteral("Привязать профиль к началу координат"), sketchConstraintGroup_);
+    sketchOriginCoincidentCheck_->setToolTip(QStringLiteral("Для прямоугольника фиксирует начальный угол в (0, 0); для окружности — центр."));
+    sketchEqualSidesCheck_ = new QCheckBox(QStringLiteral("Равенство сторон · квадрат"), sketchConstraintGroup_);
+    sketchEqualSidesCheck_->setToolTip(QStringLiteral("Высота связывается с шириной; после снятия ограничения её можно снова задать отдельно."));
+    sketchConstraintLayout->addWidget(sketchOriginCoincidentCheck_);
+    sketchConstraintLayout->addWidget(sketchEqualSidesCheck_);
+    sketchConstraintStatusLabel_ = new QLabel(sketchConstraintGroup_);
+    sketchConstraintStatusLabel_->setObjectName(QStringLiteral("hintLabel"));
+    sketchConstraintStatusLabel_->setWordWrap(true);
+    sketchConstraintLayout->addWidget(sketchConstraintStatusLabel_);
+    sketchConstraintGroup_->setVisible(false);
+    layout->addWidget(sketchConstraintGroup_);
 
     sketchConstraintsLabel_ = new QLabel(panel);
     sketchConstraintsLabel_->setObjectName(QStringLiteral("hintLabel"));
     sketchConstraintsLabel_->setWordWrap(true);
     sketchConstraintsLabel_->setVisible(false);
     layout->addWidget(sketchConstraintsLabel_);
+
+    editSketchButton_ = new QPushButton(QStringLiteral("Редактировать профиль на виде"), panel);
+    editSketchButton_->setObjectName(QStringLiteral("accentButton"));
+    editSketchButton_->setToolTip(QStringLiteral("Ориентировать вид по плоскости эскиза и перемещать контур перетаскиванием. Esc — инструмент выбора."));
+    editSketchButton_->setVisible(false);
+    layout->addWidget(editSketchButton_);
 
     editExtrudeButton_ = new QPushButton(QStringLiteral("Предпросмотр / изменить выдавливание"), panel);
     editExtrudeButton_->setVisible(false);
@@ -855,6 +891,23 @@ void MainWindow::createInspectorDock()
             if (!syncingInspector_)
                 editPrimitiveParameters();
         });
+    connect(sketchXField_, &QLineEdit::editingFinished, this, [this] {
+        if (!syncingInspector_)
+            editSketchPlacement();
+    });
+    connect(sketchYField_, &QLineEdit::editingFinished, this, [this] {
+        if (!syncingInspector_)
+            editSketchPlacement();
+    });
+    connect(sketchOriginCoincidentCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (!syncingInspector_)
+            setSketchConstraint(QStringLiteral("origin-coincident"), enabled);
+    });
+    connect(sketchEqualSidesCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (!syncingInspector_)
+            setSketchConstraint(QStringLiteral("equal-width-height"), enabled);
+    });
+    connect(editSketchButton_, &QPushButton::clicked, this, [this] { beginSketchEdit(); });
     connect(extrudeLengthField_, &QLineEdit::textChanged, this, [this] { updateExtrudePreview(); });
     connect(symmetricExtrudeCheck_, &QCheckBox::toggled, this, [this] { updateExtrudePreview(); });
     connect(extrudeCommitButton_, &QPushButton::clicked, this, [this] { confirmExtrude(); });
@@ -998,6 +1051,7 @@ void MainWindow::createMenusAndRibbon()
                                          QKeySequence(QStringLiteral("R")), CadViewport::Tool::Scale);
     QAction* measureAction = addToolAction(QStringLiteral("Измерить"), QStringLiteral("measure"), QStringLiteral("Измерение"),
                                            QKeySequence(QStringLiteral("M")), CadViewport::Tool::Measure);
+    toolActions_ = {selectAction, moveAction, rotateAction, scaleAction, measureAction};
     QAction* intersectionAction = diagnosticsMenu->addAction(QStringLiteral("Проверить пересечение тел…"));
     selectAction->setChecked(true);
     selectionMenu->addAction(selectAction);
@@ -1015,6 +1069,9 @@ void MainWindow::createMenusAndRibbon()
     QAction* torusAction = modelingMenu->addAction(QStringLiteral("Тор"));
     QAction* rectangleSketchAction = sketchMenu->addAction(QStringLiteral("Прямоугольник"));
     QAction* circleSketchAction = sketchMenu->addAction(QStringLiteral("Окружность"));
+    editSketchAction_ = sketchMenu->addAction(QStringLiteral("Редактировать выбранный эскиз"));
+    editSketchAction_->setEnabled(false);
+    editSketchAction_->setToolTip(QStringLiteral("Перейти к плоскости выбранного эскиза и перемещать профиль мышью."));
     QAction* extrudeAction = modelingMenu->addAction(QStringLiteral("Выдавливание…"));
     QAction* revolveAction = modelingMenu->addAction(QStringLiteral("Вращение эскиза…"));
     auto* holeMenu = modelingMenu->addMenu(QStringLiteral("Сквозное отверстие"));
@@ -1107,6 +1164,7 @@ void MainWindow::createMenusAndRibbon()
     setRibbonIcon(torusAction, QStringLiteral("torus"), QStringLiteral("Тор"));
     setRibbonIcon(rectangleSketchAction, QStringLiteral("rectangle"), QStringLiteral("Прямоугольник"));
     setRibbonIcon(circleSketchAction, QStringLiteral("circle"), QStringLiteral("Окружность"));
+    setRibbonIcon(editSketchAction_, QStringLiteral("move"), QStringLiteral("Править эскиз"));
     setRibbonIcon(extrudeAction, QStringLiteral("extrude"), QStringLiteral("Выдавить"));
     setRibbonIcon(revolveAction, QStringLiteral("extrude"), QStringLiteral("Вращение"));
     setRibbonIcon(filletAction, QStringLiteral("fillet"), QStringLiteral("Скруглить"));
@@ -1211,6 +1269,8 @@ void MainWindow::createMenusAndRibbon()
     QWidget* sketchPage = createRibbonPage(QStringLiteral("Эскиз"), sketchLayout);
     addRibbonGroup(sketchPage, sketchLayout, QStringLiteral("Профили"), {rectangleSketchAction, circleSketchAction});
     addRibbonSeparator(sketchPage, sketchLayout);
+    addRibbonGroup(sketchPage, sketchLayout, QStringLiteral("Правка эскиза"), {editSketchAction_});
+    addRibbonSeparator(sketchPage, sketchLayout);
     addRibbonGroup(sketchPage, sketchLayout, QStringLiteral("Операции профиля"), {extrudeAction, revolveAction});
     sketchLayout->addStretch(1);
 
@@ -1276,6 +1336,7 @@ void MainWindow::createMenusAndRibbon()
     connect(torusAction, &QAction::triggered, this, [this] { addPrimitive(QStringLiteral("torus")); });
     connect(rectangleSketchAction, &QAction::triggered, this, [this] { startSketch(CadViewport::SketchTool::Rectangle); });
     connect(circleSketchAction, &QAction::triggered, this, [this] { startSketch(CadViewport::SketchTool::Circle); });
+    connect(editSketchAction_, &QAction::triggered, this, [this] { beginSketchEdit(); });
     connect(extrudeAction, &QAction::triggered, this, [this] { beginExtrudeForSelectedSketch(); });
     connect(revolveAction, &QAction::triggered, this, [this] { createRevolutionFeature(); });
     connect(holeXAction, &QAction::triggered, this, [this] { createThroughHoleFeature(QStringLiteral("X")); });
@@ -1371,6 +1432,7 @@ void MainWindow::createMenusAndRibbon()
 
 void MainWindow::connectActions()
 {
+    connect(viewport_, &CadViewport::selectToolRequested, this, [this] { setTool(CadViewport::Tool::Select); });
     connect(viewport_, &CadViewport::sketchFinished, this, [this](const QString& type, const QVector2D& origin, const QVector2D& size) {
         if (type.isEmpty()) {
             statusBar()->showMessage(QStringLiteral("Эскиз отменён или слишком мал: увеличьте размер и повторите."), 3500);
@@ -1399,8 +1461,11 @@ void MainWindow::connectActions()
         updateInspector();
     });
     connect(viewport_, &CadViewport::objectChanged, this, [this](bool committed) {
-        if (committed) {
-            const int selectedBeforeRecompute = selectedIndex();
+        const int selectedBeforeRecompute = selectedIndex();
+        const bool sketchPreview = !committed && selectedBeforeRecompute >= 0 &&
+            static_cast<std::size_t>(selectedBeforeRecompute) < document_.objects.size() &&
+            document_.objects[static_cast<std::size_t>(selectedBeforeRecompute)].featureType == QStringLiteral("sketch");
+        if (committed || sketchPreview) {
             try {
                 CadDocument candidate = document_;
                 CadIO::recomputeParametricFeatures(candidate);
@@ -1556,25 +1621,88 @@ void MainWindow::updateInspector(bool updateMeasurements)
         const QStringList parameterNames = primitiveParameterNames(object.primitiveType);
         const bool isExtrude = object.featureType == QStringLiteral("extrude");
         const bool isSketch = object.featureType == QStringLiteral("sketch");
+        const bool isRectangle = isSketch && object.primitiveType == QStringLiteral("sketch-rectangle");
+        const bool isCircle = isSketch && object.primitiveType == QStringLiteral("sketch-circle");
+        const bool originCoincident = object.sketchConstraints.contains(QStringLiteral("origin-coincident"));
+        const bool equalSides = isRectangle && object.sketchConstraints.contains(QStringLiteral("equal-width-height"));
         const bool isParametric = !isExtrude && !parameterNames.isEmpty() &&
                                   parameterNames.size() == static_cast<int>(object.primitiveParameters.size());
+        primitiveGroup_->setTitle(isSketch ? QStringLiteral("Размеры профиля") : QStringLiteral("Параметры фичи"));
         primitiveGroup_->setVisible(isParametric);
+        sketchPositionGroup_->setVisible(isSketch);
+        sketchConstraintGroup_->setVisible(isSketch);
+        editSketchButton_->setVisible(isSketch);
+        editSketchButton_->setEnabled(isSketch && !object.suppressed);
+        editSketchAction_->setEnabled(isSketch && !object.suppressed);
         editExtrudeButton_->setVisible(isExtrude && pendingExtrudeTargetId_.isEmpty());
         editExtrudeButton_->setEnabled(isExtrude && !object.suppressed);
         sketchConstraintsLabel_->setVisible(isSketch);
         if (isSketch) {
-            sketchConstraintsLabel_->setText(object.primitiveType == QStringLiteral("sketch-circle")
-                ? QStringLiteral("Базовые ограничения: центр и радиус заданы; окружность замкнута. Привязка к сетке 5 мм и началу координат. Полноценный solver ограничений — следующий этап.")
-                : QStringLiteral("Базовые ограничения: стороны горизонтальны/вертикальны, контур замкнут, начало и размеры параметрические. Привязка к сетке 5 мм и началу координат. Полноценный solver ограничений — следующий этап."));
+            sketchPositionGroup_->setTitle(QStringLiteral("Положение на плоскости %1 · мм").arg(object.sketchPlane));
+            const QStringList planeAxes = object.sketchPlane == QStringLiteral("YZ")
+                ? QStringList{QStringLiteral("Y"), QStringLiteral("Z")}
+                : object.sketchPlane == QStringLiteral("ZX")
+                    ? QStringList{QStringLiteral("Z"), QStringLiteral("X")}
+                    : QStringList{QStringLiteral("X"), QStringLiteral("Y")};
+            sketchCoordinateLabels_[0]->setText(planeAxes[0]);
+            sketchCoordinateLabels_[1]->setText(planeAxes[1]);
+            sketchXField_->setToolTip(QStringLiteral("Глобальная координата %1 начала профиля на плоскости %2.")
+                                          .arg(planeAxes[0], object.sketchPlane));
+            sketchYField_->setToolTip(QStringLiteral("Глобальная координата %1 начала профиля на плоскости %2.")
+                                          .arg(planeAxes[1], object.sketchPlane));
+            sketchOriginCoincidentCheck_->setText(isCircle
+                ? QStringLiteral("Совпадение центра с началом координат")
+                : QStringLiteral("Совпадение начального угла с началом координат"));
+            sketchOriginCoincidentCheck_->setEnabled(!object.suppressed);
+            sketchEqualSidesCheck_->setVisible(isRectangle);
+            sketchEqualSidesCheck_->setEnabled(isRectangle && !object.suppressed);
+            {
+                const QSignalBlocker originBlock(sketchOriginCoincidentCheck_);
+                const QSignalBlocker equalBlock(sketchEqualSidesCheck_);
+                sketchOriginCoincidentCheck_->setChecked(originCoincident);
+                sketchEqualSidesCheck_->setChecked(equalSides);
+            }
+            const QString originExpression = object.parameterExpressions.value(QStringLiteral("o0")).trimmed();
+            const QString yExpression = object.parameterExpressions.value(QStringLiteral("o1")).trimmed();
+            {
+                const QSignalBlocker xBlock(sketchXField_);
+                const QSignalBlocker yBlock(sketchYField_);
+                sketchXField_->setText(originCoincident
+                    ? QStringLiteral("0")
+                    : originExpression.isEmpty() ? QString::number(object.sketchOrigin.x(), 'g', 12) : originExpression);
+                sketchYField_->setText(originCoincident
+                    ? QStringLiteral("0")
+                    : yExpression.isEmpty() ? QString::number(object.sketchOrigin.y(), 'g', 12) : yExpression);
+            }
+            sketchXField_->setEnabled(!object.suppressed && !originCoincident);
+            sketchYField_->setEnabled(!object.suppressed && !originCoincident);
+            QStringList constraintStatus;
+            constraintStatus.push_back(originCoincident
+                ? QStringLiteral("Положение закреплено в начале координат.")
+                : QStringLiteral("Положение задаётся координатами %1/%2.").arg(planeAxes[0], planeAxes[1]));
+            if (isRectangle) {
+                constraintStatus.push_back(equalSides
+                    ? QStringLiteral("Равенство размеров: H = W.")
+                    : QStringLiteral("Контур замкнут; стороны горизонтальны и вертикальны."));
+            } else {
+                constraintStatus.push_back(QStringLiteral("Радиус задан параметрически."));
+            }
+            sketchConstraintStatusLabel_->setText(constraintStatus.join(QLatin1Char('\n')));
+            sketchConstraintsLabel_->setText(isCircle
+                ? QStringLiteral("Профиль окружности замкнут автоматически. Радиус и координаты можно задавать формулами; переместите эскиз инструментом «Перемещение».")
+                : QStringLiteral("Прямоугольник хранит две горизонтальные и две вертикальные стороны и замкнутый контур. Переместите его мышью или задайте формулы %1/%2.")
+                      .arg(planeAxes[0], planeAxes[1]));
         } else {
             sketchConstraintsLabel_->clear();
+            sketchConstraintStatusLabel_->clear();
         }
         for (int i = 0; i < 3; ++i) {
             const std::size_t parameterIndex = static_cast<std::size_t>(i);
             const bool visible = isParametric && i < parameterNames.size();
             primitiveLabels_[parameterIndex]->setVisible(visible);
             primitiveFields_[parameterIndex]->setVisible(visible);
-            primitiveFields_[parameterIndex]->setEnabled(visible && !object.suppressed);
+            const bool drivenByConstraint = equalSides && i == 1;
+            primitiveFields_[parameterIndex]->setEnabled(visible && !object.suppressed && !drivenByConstraint);
             const QSignalBlocker parameterBlock(primitiveFields_[parameterIndex]);
             if (visible) {
                 primitiveLabels_[parameterIndex]->setText(parameterNames[i]);
@@ -1604,8 +1732,26 @@ void MainWindow::updateInspector(bool updateMeasurements)
     } else {
         objectName_->clear();
         primitiveGroup_->setVisible(false);
+        sketchPositionGroup_->setVisible(false);
+        sketchConstraintGroup_->setVisible(false);
+        editSketchButton_->setVisible(false);
+        editSketchButton_->setEnabled(false);
+        editSketchAction_->setEnabled(false);
         editExtrudeButton_->setVisible(false);
         sketchConstraintsLabel_->setVisible(false);
+        sketchConstraintStatusLabel_->clear();
+        sketchXField_->clear();
+        sketchYField_->clear();
+        sketchXField_->setEnabled(false);
+        sketchYField_->setEnabled(false);
+        sketchOriginCoincidentCheck_->setEnabled(false);
+        sketchEqualSidesCheck_->setEnabled(false);
+        {
+            const QSignalBlocker originBlock(sketchOriginCoincidentCheck_);
+            const QSignalBlocker equalBlock(sketchEqualSidesCheck_);
+            sketchOriginCoincidentCheck_->setChecked(false);
+            sketchEqualSidesCheck_->setChecked(false);
+        }
         colorButton_->setText(QStringLiteral("Цвет поверхности"));
         colorButton_->setStyleSheet(QString());
         {
@@ -1943,16 +2089,27 @@ void MainWindow::editPrimitiveParameters()
         CadDocument candidate = document_;
         CadObject& object = candidate.objects[static_cast<std::size_t>(index)];
         const ExpressionParser::Values variableValues = ExpressionParser::evaluateVariables(candidate.variables);
-        object.parameterExpressions.clear();
-        object.primitiveParameters.clear();
+        const bool squareConstraint = object.featureType == QStringLiteral("sketch") &&
+                                      object.sketchConstraints.contains(QStringLiteral("equal-width-height"));
+        std::vector<double> updatedParameters;
+        updatedParameters.reserve(static_cast<std::size_t>(parameterCount));
+        QString drivingWidthExpression;
         for (int i = 0; i < parameterCount; ++i) {
-            const QString expression = primitiveFields_[static_cast<std::size_t>(i)]->text().trimmed();
+            QString expression;
+            if (squareConstraint && i == 1) {
+                expression = drivingWidthExpression;
+            } else {
+                expression = primitiveFields_[static_cast<std::size_t>(i)]->text().trimmed();
+                if (i == 0)
+                    drivingWidthExpression = expression;
+            }
             if (expression.isEmpty())
                 throw ExpressionError(QStringLiteral("Параметр не может быть пустым."));
             const double value = ExpressionParser::evaluate(expression, variableValues);
             object.parameterExpressions.insert(QStringLiteral("p%1").arg(i), expression);
-            object.primitiveParameters.push_back(value);
+            updatedParameters.push_back(value);
         }
+        object.primitiveParameters = std::move(updatedParameters);
         CadIO::recomputeParametricFeatures(candidate);
         document_ = std::move(candidate);
         for (QLineEdit* field : primitiveFields_)
@@ -1970,6 +2127,118 @@ void MainWindow::editPrimitiveParameters()
         for (QLineEdit* field : primitiveFields_)
             field->setStyleSheet(QStringLiteral("border:1px solid #d86464;"));
         statusBar()->showMessage(QString::fromUtf8(error.what()), 5000);
+    }
+}
+
+void MainWindow::editSketchPlacement()
+{
+    if (syncingInspector_)
+        return;
+    const int index = selectedIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= document_.objects.size() ||
+        document_.objects[static_cast<std::size_t>(index)].featureType != QStringLiteral("sketch"))
+        return;
+
+    try {
+        CadDocument candidate = document_;
+        CadObject& sketch = candidate.objects[static_cast<std::size_t>(index)];
+        const QString xExpression = sketchXField_->text().trimmed();
+        const QString yExpression = sketchYField_->text().trimmed();
+        if (xExpression.isEmpty() || yExpression.isEmpty())
+            throw ExpressionError(QStringLiteral("Координаты эскиза не могут быть пустыми."));
+        sketch.parameterExpressions.insert(QStringLiteral("o0"), xExpression);
+        sketch.parameterExpressions.insert(QStringLiteral("o1"), yExpression);
+        CadIO::recomputeParametricFeatures(candidate);
+        document_ = std::move(candidate);
+        sketchXField_->setStyleSheet(QString());
+        sketchYField_->setStyleSheet(QString());
+        refreshViewport();
+        if (!pendingExtrudeSketchId_.isEmpty())
+            updateExtrudePreview();
+        pushHistory();
+        statusBar()->showMessage(QStringLiteral("Положение эскиза пересчитано по формулам X/Y."), 3000);
+    } catch (const Standard_Failure& error) {
+        const QString errorStyle = QStringLiteral("border:1px solid #d86464;");
+        sketchXField_->setStyleSheet(errorStyle);
+        sketchYField_->setStyleSheet(errorStyle);
+        statusBar()->showMessage(QString::fromLocal8Bit(error.GetMessageString()), 5000);
+    } catch (const std::exception& error) {
+        const QString errorStyle = QStringLiteral("border:1px solid #d86464;");
+        sketchXField_->setStyleSheet(errorStyle);
+        sketchYField_->setStyleSheet(errorStyle);
+        statusBar()->showMessage(QString::fromUtf8(error.what()), 5000);
+    }
+}
+
+void MainWindow::setSketchConstraint(const QString& constraint, bool enabled)
+{
+    const int index = selectedIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= document_.objects.size() ||
+        document_.objects[static_cast<std::size_t>(index)].featureType != QStringLiteral("sketch"))
+        return;
+
+    try {
+        CadDocument candidate = document_;
+        CadObject& sketch = candidate.objects[static_cast<std::size_t>(index)];
+        const bool isRectangle = sketch.primitiveType == QStringLiteral("sketch-rectangle");
+        if (constraint == QStringLiteral("equal-width-height") && !isRectangle)
+            throw CadError(QStringLiteral("Равенство сторон доступно только для прямоугольного профиля."));
+
+        sketch.sketchConstraints.removeAll(constraint);
+        if (enabled)
+            sketch.sketchConstraints.push_back(constraint);
+        if (constraint == QStringLiteral("origin-coincident") && enabled) {
+            sketch.parameterExpressions.insert(QStringLiteral("o0"), QStringLiteral("0"));
+            sketch.parameterExpressions.insert(QStringLiteral("o1"), QStringLiteral("0"));
+        }
+        if (constraint == QStringLiteral("equal-width-height") && enabled &&
+            sketch.primitiveParameters.size() >= 2) {
+            const QString widthExpression = sketch.parameterExpressions.value(
+                QStringLiteral("p0"), QString::number(sketch.primitiveParameters[0], 'g', 12));
+            sketch.parameterExpressions.insert(QStringLiteral("p1"), widthExpression);
+        }
+
+        CadIO::recomputeParametricFeatures(candidate);
+        document_ = std::move(candidate);
+        refreshViewport();
+        if (!pendingExtrudeSketchId_.isEmpty())
+            updateExtrudePreview();
+        pushHistory();
+        statusBar()->showMessage(enabled
+            ? QStringLiteral("Геометрическое ограничение добавлено.")
+            : QStringLiteral("Геометрическое ограничение снято."), 2500);
+    } catch (const Standard_Failure& error) {
+        updateInspector();
+        statusBar()->showMessage(QString::fromLocal8Bit(error.GetMessageString()), 5000);
+    } catch (const std::exception& error) {
+        updateInspector();
+        statusBar()->showMessage(QString::fromUtf8(error.what()), 5000);
+    }
+}
+
+void MainWindow::beginSketchEdit()
+{
+    const int index = selectedIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= document_.objects.size() ||
+        document_.objects[static_cast<std::size_t>(index)].featureType != QStringLiteral("sketch")) {
+        statusBar()->showMessage(QStringLiteral("Сначала выберите эскиз в дереве модели или 3D-виде."), 3500);
+        return;
+    }
+
+    const CadObject& sketch = document_.objects[static_cast<std::size_t>(index)];
+    if (sketch.sketchPlane == QStringLiteral("XY"))
+        viewport_->setStandardView(QStringLiteral("top"));
+    else if (sketch.sketchPlane == QStringLiteral("YZ"))
+        viewport_->setStandardView(QStringLiteral("right"));
+    else
+        viewport_->setStandardView(QStringLiteral("front"));
+    viewport_->fitAll();
+    setTool(CadViewport::Tool::Move);
+    viewport_->setFocus(Qt::OtherFocusReason);
+    if (sketch.sketchConstraints.contains(QStringLiteral("origin-coincident"))) {
+        statusBar()->showMessage(QStringLiteral("Эскиз закреплён в начале координат. Снимите ограничение, чтобы переместить его."), 5000);
+    } else {
+        statusBar()->showMessage(QStringLiteral("Режим эскиза: перетащите профиль мышью; координаты округляются до 5 мм. Изменить размер можно в свойствах."), 6000);
     }
 }
 
@@ -2709,6 +2978,8 @@ void MainWindow::createSketch(const QString& profileType, const QVector2D& origi
         : QStringLiteral("ZX");
     sketch.sketchOrigin = origin;
     sketch.color = QColor(105, 206, 184);
+    sketch.parameterExpressions.insert(QStringLiteral("o0"), QString::number(origin.x(), 'g', 12));
+    sketch.parameterExpressions.insert(QStringLiteral("o1"), QString::number(origin.y(), 'g', 12));
     if (profileType == QStringLiteral("sketch-rectangle")) {
         sketch.sketchConstraints = {QStringLiteral("horizontal"), QStringLiteral("vertical"),
                                     QStringLiteral("coincident-closed"), QStringLiteral("grid-snap-5mm")};
@@ -2716,8 +2987,7 @@ void MainWindow::createSketch(const QString& profileType, const QVector2D& origi
         sketch.parameterExpressions.insert(QStringLiteral("p0"), QString::number(size.x(), 'g', 12));
         sketch.parameterExpressions.insert(QStringLiteral("p1"), QString::number(size.y(), 'g', 12));
     } else if (profileType == QStringLiteral("sketch-circle")) {
-        sketch.sketchConstraints = {QStringLiteral("center-fixed"), QStringLiteral("radius-dimension"),
-                                    QStringLiteral("grid-snap-5mm")};
+        sketch.sketchConstraints = {QStringLiteral("radius-dimension"), QStringLiteral("grid-snap-5mm")};
         sketch.primitiveParameters = {size.x()};
         sketch.parameterExpressions.insert(QStringLiteral("p0"), QString::number(size.x(), 'g', 12));
     } else {
@@ -2737,7 +3007,7 @@ void MainWindow::createSketch(const QString& profileType, const QVector2D& origi
         updateInspector();
         pushHistory();
         viewport_->fitAll();
-        statusBar()->showMessage(QStringLiteral("Эскиз создан. Размеры редактируются формулами в панели свойств."), 4500);
+        statusBar()->showMessage(QStringLiteral("Эскиз создан. Размеры и координаты редактируются в свойствах; для перемещения нажмите «Редактировать профиль на виде»."), 5500);
     } catch (const Standard_Failure& error) {
         statusBar()->showMessage(QString::fromLocal8Bit(error.GetMessageString()), 5000);
     } catch (const std::exception& error) {
@@ -3189,9 +3459,14 @@ void MainWindow::duplicateSelected()
 void MainWindow::setTool(CadViewport::Tool tool)
 {
     viewport_->setTool(tool);
+    const int activeTool = static_cast<int>(tool);
+    for (std::size_t i = 0; i < toolActions_.size(); ++i) {
+        if (toolActions_[i])
+            toolActions_[i]->setChecked(static_cast<int>(i) == activeTool);
+    }
     const QString names[]{QStringLiteral("Выбор"), QStringLiteral("Перемещение"), QStringLiteral("Вращение"),
                           QStringLiteral("Масштаб"), QStringLiteral("Измерение")};
-    statusBar()->showMessage(QStringLiteral("Инструмент: %1").arg(names[static_cast<int>(tool)]), 1800);
+    statusBar()->showMessage(QStringLiteral("Инструмент: %1").arg(names[activeTool]), 1800);
 }
 
 void MainWindow::launchUpdater()
