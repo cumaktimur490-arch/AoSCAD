@@ -1,6 +1,6 @@
 #define AppName "AoSCAD Studio"
 #ifndef AppVersion
-  #define AppVersion "0.4.1"
+  #define AppVersion "0.8.0"
 #endif
 #define AppExe "aoscad-studio.exe"
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(AoSCADStudio VERSION 0.4.1 LANGUAGES CXX)
+project(AoSCADStudio VERSION 0.8.0 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)
@@ -98,6 +98,12 @@ add_custom_command(TARGET aoscad-studio POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/assets"
             "$<TARGET_FILE_DIR:aoscad-studio>/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/aos.png"
+            "$<TARGET_FILE_DIR:aoscad-studio>/aos.png"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/iconCAD.png"
+            "$<TARGET_FILE_DIR:aoscad-studio>/iconCAD.png"
 )
 
 if(WIN32)
@@ -114,6 +120,7 @@ endif()
 
 install(TARGETS aoscad-studio RUNTIME DESTINATION .)
 install(DIRECTORY assets DESTINATION .)
+install(FILES aos.png iconCAD.png DESTINATION .)
 
 if(OpenCASCADE_RESOURCE_DIR AND EXISTS "${OpenCASCADE_RESOURCE_DIR}")
     add_custom_command(TARGET aoscad-studio POST_BUILD

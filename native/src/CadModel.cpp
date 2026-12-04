@@ -11,10 +11,16 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <Bnd_Box.hxx>
@@ -33,13 +39,16 @@
 #include <StlAPI_Writer.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopoDS.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
@@ -56,9 +65,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QTextStream>
 #include <QUuid>
+#include <QtEndian>
 
 #include <algorithm>
+#include <cstring>
+#include <iterator>
 #include <cmath>
 #include <functional>
 #include <fstream>
@@ -177,6 +190,313 @@ TopoDS_Shape readObj(const QString& path)
 
     if (compound.IsNull() || TopExp_Explorer(compound, TopAbs_FACE).More() == false)
         throw CadError(QStringLiteral("В OBJ не найдены пригодные грани."));
+    return compound;
+}
+
+struct PlyProperty {
+    QString name;
+    QString valueType;
+    QString countType;
+    QString itemType;
+    bool isList{false};
+};
+
+struct PlyElement {
+    QString name;
+    quint64 count{0};
+    std::vector<PlyProperty> properties;
+};
+
+struct PlyFace {
+    std::vector<quint64> vertexIndices;
+};
+
+int plyScalarSize(const QString& type)
+{
+    if (type == QStringLiteral("char") || type == QStringLiteral("int8") ||
+        type == QStringLiteral("uchar") || type == QStringLiteral("uint8"))
+        return 1;
+    if (type == QStringLiteral("short") || type == QStringLiteral("int16") ||
+        type == QStringLiteral("ushort") || type == QStringLiteral("uint16"))
+        return 2;
+    if (type == QStringLiteral("int") || type == QStringLiteral("int32") ||
+        type == QStringLiteral("uint") || type == QStringLiteral("uint32") ||
+        type == QStringLiteral("float") || type == QStringLiteral("float32"))
+        return 4;
+    if (type == QStringLiteral("long") || type == QStringLiteral("int64") ||
+        type == QStringLiteral("ulong") || type == QStringLiteral("uint64") ||
+        type == QStringLiteral("double") || type == QStringLiteral("float64"))
+        return 8;
+    return 0;
+}
+
+bool plyIntegerType(const QString& type)
+{
+    return plyScalarSize(type) > 0 && type != QStringLiteral("float") && type != QStringLiteral("float32") &&
+           type != QStringLiteral("double") && type != QStringLiteral("float64");
+}
+
+template<typename Unsigned>
+Unsigned readPlyUnsigned(QFile& file, bool bigEndian)
+{
+    const QByteArray bytes = file.read(static_cast<qint64>(sizeof(Unsigned)));
+    if (bytes.size() != static_cast<qsizetype>(sizeof(Unsigned)))
+        throw CadError(QStringLiteral("PLY-файл неожиданно закончился в бинарных данных."));
+    const auto* data = reinterpret_cast<const uchar*>(bytes.constData());
+    return bigEndian ? qFromBigEndian<Unsigned>(data) : qFromLittleEndian<Unsigned>(data);
+}
+
+template<typename Signed, typename Unsigned>
+Signed readPlySigned(QFile& file, bool bigEndian)
+{
+    const Unsigned bits = readPlyUnsigned<Unsigned>(file, bigEndian);
+    Signed value{};
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+double readPlyBinaryScalar(QFile& file, const QString& type, bool bigEndian)
+{
+    if (type == QStringLiteral("char") || type == QStringLiteral("int8"))
+        return static_cast<double>(readPlySigned<qint8, quint8>(file, bigEndian));
+    if (type == QStringLiteral("uchar") || type == QStringLiteral("uint8"))
+        return static_cast<double>(readPlyUnsigned<quint8>(file, bigEndian));
+    if (type == QStringLiteral("short") || type == QStringLiteral("int16"))
+        return static_cast<double>(readPlySigned<qint16, quint16>(file, bigEndian));
+    if (type == QStringLiteral("ushort") || type == QStringLiteral("uint16"))
+        return static_cast<double>(readPlyUnsigned<quint16>(file, bigEndian));
+    if (type == QStringLiteral("int") || type == QStringLiteral("int32") ||
+        type == QStringLiteral("long") || type == QStringLiteral("int64")) {
+        if (type == QStringLiteral("long") || type == QStringLiteral("int64"))
+            return static_cast<double>(readPlySigned<qint64, quint64>(file, bigEndian));
+        return static_cast<double>(readPlySigned<qint32, quint32>(file, bigEndian));
+    }
+    if (type == QStringLiteral("uint") || type == QStringLiteral("uint32"))
+        return static_cast<double>(readPlyUnsigned<quint32>(file, bigEndian));
+    if (type == QStringLiteral("ulong") || type == QStringLiteral("uint64"))
+        return static_cast<double>(readPlyUnsigned<quint64>(file, bigEndian));
+    if (type == QStringLiteral("float") || type == QStringLiteral("float32")) {
+        const quint32 bits = readPlyUnsigned<quint32>(file, bigEndian);
+        float value{};
+        std::memcpy(&value, &bits, sizeof(value));
+        return static_cast<double>(value);
+    }
+    if (type == QStringLiteral("double") || type == QStringLiteral("float64")) {
+        const quint64 bits = readPlyUnsigned<quint64>(file, bigEndian);
+        double value{};
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+    throw CadError(QStringLiteral("Тип данных «%1» не поддерживается в PLY.").arg(type));
+}
+
+double readPlyAsciiScalar(QTextStream& stream, const QString& type)
+{
+    if (plyScalarSize(type) == 0)
+        throw CadError(QStringLiteral("Тип данных «%1» не поддерживается в PLY.").arg(type));
+    QString token;
+    stream >> token;
+    bool valid = false;
+    const double value = token.toDouble(&valid);
+    if (!valid || !std::isfinite(value))
+        throw CadError(QStringLiteral("PLY-файл содержит некорректное ASCII-значение «%1».").arg(token));
+    return value;
+}
+
+TopoDS_Shape readPly(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        throw CadError(QStringLiteral("Не удалось открыть PLY-файл."));
+    if (QString::fromUtf8(file.readLine()).trimmed() != QStringLiteral("ply"))
+        throw CadError(QStringLiteral("Файл не начинается с заголовка PLY."));
+
+    enum class PlyFormat { Ascii, BinaryLittleEndian, BinaryBigEndian };
+    PlyFormat format = PlyFormat::Ascii;
+    bool formatFound = false;
+    bool headerEnded = false;
+    int currentElement = -1;
+    int vertexElement = -1;
+    int faceElement = -1;
+    std::vector<PlyElement> elements;
+    constexpr quint64 maxRecords = 10000000;
+    constexpr quint64 maxListItems = 20000000;
+
+    while (!file.atEnd()) {
+        const QByteArray rawLine = file.readLine();
+        if (rawLine.isNull())
+            break;
+        const QString line = QString::fromUtf8(rawLine).trimmed();
+        if (line.isEmpty())
+            continue;
+        if (line == QStringLiteral("end_header")) {
+            headerEnded = true;
+            break;
+        }
+        const QStringList fields = line.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (fields.isEmpty() || fields.front() == QStringLiteral("comment") ||
+            fields.front() == QStringLiteral("obj_info"))
+            continue;
+        if (fields.front() == QStringLiteral("format")) {
+            if (fields.size() != 3 || fields[2] != QStringLiteral("1.0"))
+                throw CadError(QStringLiteral("Версия заголовка PLY не поддерживается."));
+            if (fields[1] == QStringLiteral("ascii"))
+                format = PlyFormat::Ascii;
+            else if (fields[1] == QStringLiteral("binary_little_endian"))
+                format = PlyFormat::BinaryLittleEndian;
+            else if (fields[1] == QStringLiteral("binary_big_endian"))
+                format = PlyFormat::BinaryBigEndian;
+            else
+                throw CadError(QStringLiteral("Кодировка PLY «%1» не поддерживается.").arg(fields[1]));
+            formatFound = true;
+        } else if (fields.front() == QStringLiteral("element")) {
+            if (fields.size() != 3)
+                throw CadError(QStringLiteral("Некорректное объявление элемента в заголовке PLY."));
+            bool validCount = false;
+            const quint64 count = fields[2].toULongLong(&validCount);
+            if (!validCount || count > maxRecords)
+                throw CadError(QStringLiteral("Количество записей элемента PLY некорректно или слишком велико."));
+            const QString elementName = fields[1];
+            if ((elementName == QStringLiteral("vertex") && vertexElement >= 0) ||
+                (elementName == QStringLiteral("face") && faceElement >= 0))
+                throw CadError(QStringLiteral("PLY содержит повторяющееся объявление vertex или face."));
+            elements.push_back({elementName, count, {}});
+            currentElement = static_cast<int>(elements.size()) - 1;
+            if (elementName == QStringLiteral("vertex"))
+                vertexElement = currentElement;
+            else if (elementName == QStringLiteral("face"))
+                faceElement = currentElement;
+        } else if (fields.front() == QStringLiteral("property")) {
+            if (currentElement < 0)
+                throw CadError(QStringLiteral("Свойство PLY объявлено до элемента."));
+            PlyProperty property;
+            if (fields.size() == 3) {
+                property.valueType = fields[1];
+                property.name = fields[2];
+            } else if (fields.size() == 5 && fields[1] == QStringLiteral("list")) {
+                property.isList = true;
+                property.countType = fields[2];
+                property.itemType = fields[3];
+                property.name = fields[4];
+                if (!plyIntegerType(property.countType))
+                    throw CadError(QStringLiteral("Тип длины списка «%1» должен быть целочисленным.").arg(property.countType));
+                if (plyScalarSize(property.itemType) == 0)
+                    throw CadError(QStringLiteral("Тип элементов списка «%1» не поддерживается.").arg(property.itemType));
+            } else {
+                throw CadError(QStringLiteral("Некорректное свойство в заголовке PLY."));
+            }
+            if (!property.isList && plyScalarSize(property.valueType) == 0)
+                throw CadError(QStringLiteral("Тип данных «%1» не поддерживается в PLY.").arg(property.valueType));
+            elements[static_cast<std::size_t>(currentElement)].properties.push_back(std::move(property));
+        }
+    }
+
+    if (!headerEnded || !formatFound)
+        throw CadError(QStringLiteral("Заголовок PLY не завершён или не содержит формат."));
+    if (vertexElement < 0)
+        throw CadError(QStringLiteral("В PLY не объявлены вершины."));
+    const PlyElement& vertexDefinition = elements[static_cast<std::size_t>(vertexElement)];
+    bool hasX = false, hasY = false, hasZ = false;
+    for (const PlyProperty& property : vertexDefinition.properties) {
+        hasX = hasX || (property.name == QStringLiteral("x") && !property.isList);
+        hasY = hasY || (property.name == QStringLiteral("y") && !property.isList);
+        hasZ = hasZ || (property.name == QStringLiteral("z") && !property.isList);
+    }
+    if (!hasX || !hasY || !hasZ)
+        throw CadError(QStringLiteral("В PLY должны быть заданы скалярные координаты x, y и z."));
+
+    std::vector<gp_Pnt> vertices;
+    vertices.reserve(static_cast<std::size_t>(vertexDefinition.count));
+    std::vector<PlyFace> faces;
+    if (faceElement >= 0)
+        faces.reserve(static_cast<std::size_t>(elements[static_cast<std::size_t>(faceElement)].count));
+    const bool binary = format != PlyFormat::Ascii;
+    const bool bigEndian = format == PlyFormat::BinaryBigEndian;
+    QTextStream asciiStream(&file);
+    const auto readScalar = [&](const QString& type) {
+        return binary ? readPlyBinaryScalar(file, type, bigEndian) : readPlyAsciiScalar(asciiStream, type);
+    };
+
+    for (const PlyElement& element : elements) {
+        for (quint64 record = 0; record < element.count; ++record) {
+            double coordinates[]{0.0, 0.0, 0.0};
+            bool coordinateFound[]{false, false, false};
+            std::vector<quint64> faceIndices;
+            bool hasFaceIndices = false;
+            for (const PlyProperty& property : element.properties) {
+                if (property.isList) {
+                    const double rawCount = readScalar(property.countType);
+                    if (rawCount < 0.0 || rawCount > static_cast<double>(maxListItems) ||
+                        std::floor(rawCount) != rawCount)
+                        throw CadError(QStringLiteral("PLY содержит некорректную или слишком длинную последовательность."));
+                    const quint64 count = static_cast<quint64>(rawCount);
+                    const bool vertexIndexList = element.name == QStringLiteral("face") &&
+                        (property.name == QStringLiteral("vertex_indices") || property.name == QStringLiteral("vertex_index"));
+                    if (vertexIndexList && (!plyIntegerType(property.itemType) || hasFaceIndices))
+                        throw CadError(QStringLiteral("Список индексов граней PLY имеет некорректный тип или повторяется."));
+                    hasFaceIndices = hasFaceIndices || vertexIndexList;
+                    for (quint64 i = 0; i < count; ++i) {
+                        const double value = readScalar(property.itemType);
+                        if (vertexIndexList) {
+                            if (value < 0.0 || value >= static_cast<double>(maxRecords) || std::floor(value) != value)
+                                throw CadError(QStringLiteral("PLY содержит некорректный индекс вершины."));
+                            faceIndices.push_back(static_cast<quint64>(value));
+                        }
+                    }
+                } else {
+                    const double value = readScalar(property.valueType);
+                    if (element.name == QStringLiteral("vertex")) {
+                        int axis = -1;
+                        if (property.name == QStringLiteral("x")) axis = 0;
+                        else if (property.name == QStringLiteral("y")) axis = 1;
+                        else if (property.name == QStringLiteral("z")) axis = 2;
+                        if (axis >= 0) {
+                            coordinates[axis] = value;
+                            coordinateFound[axis] = true;
+                        }
+                    }
+                }
+            }
+            if (element.name == QStringLiteral("vertex")) {
+                if (!coordinateFound[0] || !coordinateFound[1] || !coordinateFound[2] ||
+                    !std::isfinite(coordinates[0]) || !std::isfinite(coordinates[1]) ||
+                    !std::isfinite(coordinates[2]))
+                    throw CadError(QStringLiteral("PLY содержит вершину без корректных координат x, y и z."));
+                vertices.emplace_back(coordinates[0], coordinates[1], coordinates[2]);
+            } else if (element.name == QStringLiteral("face") && hasFaceIndices) {
+                faces.push_back({std::move(faceIndices)});
+            }
+        }
+    }
+
+    if (vertices.empty() || faces.empty())
+        throw CadError(QStringLiteral("В PLY не найдены вершины и полигональные грани."));
+
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    for (const PlyFace& faceData : faces) {
+        if (faceData.vertexIndices.size() < 3)
+            continue;
+        for (std::size_t i = 1; i + 1 < faceData.vertexIndices.size(); ++i) {
+            const quint64 indices[]{faceData.vertexIndices[0], faceData.vertexIndices[i], faceData.vertexIndices[i + 1]};
+            if (std::any_of(std::begin(indices), std::end(indices), [&vertices](quint64 index) {
+                    return index >= vertices.size();
+                }))
+                throw CadError(QStringLiteral("PLY ссылается на несуществующую вершину."));
+            BRepBuilderAPI_MakePolygon polygon;
+            for (quint64 index : indices)
+                polygon.Add(vertices[static_cast<std::size_t>(index)]);
+            polygon.Close();
+            if (!polygon.IsDone())
+                continue;
+            BRepBuilderAPI_MakeFace face(polygon.Wire());
+            if (face.IsDone())
+                builder.Add(compound, face.Face());
+        }
+    }
+    if (TopExp_Explorer(compound, TopAbs_FACE).More() == false)
+        throw CadError(QStringLiteral("В PLY не найдены пригодные полигональные грани."));
     return compound;
 }
 
@@ -364,6 +684,28 @@ void writeObj(const CadDocument& document, const QString& filePath, std::optiona
         throw CadError(QStringLiteral("Ошибка записи OBJ-файла."));
 }
 
+double positiveVolumeOfSolids(const TopoDS_Shape& shape)
+{
+    if (shape.IsNull())
+        return 0.0;
+
+    double totalVolume = 0.0;
+    const auto addSolidVolume = [&totalVolume](const TopoDS_Shape& solid) {
+        GProp_GProps volumeProperties;
+        BRepGProp::VolumeProperties(solid, volumeProperties, true);
+        const double volume = std::abs(volumeProperties.Mass());
+        if (std::isfinite(volume))
+            totalVolume += volume;
+    };
+    if (shape.ShapeType() == TopAbs_SOLID) {
+        addSolidVolume(shape);
+    } else {
+        for (TopExp_Explorer explorer(shape, TopAbs_SOLID); explorer.More(); explorer.Next())
+            addSolidVolume(explorer.Current());
+    }
+    return std::isfinite(totalVolume) ? totalVolume : 0.0;
+}
+
 } // namespace
 
 QString cadNewId()
@@ -437,13 +779,23 @@ double materialDensityKgPerM3(const QString& materialId)
 
 int primitiveParameterCount(const QString& primitiveType)
 {
-    if (primitiveType == QStringLiteral("box") || primitiveType == QStringLiteral("cone"))
+    if (primitiveType == QStringLiteral("box") || primitiveType == QStringLiteral("cone") ||
+        primitiveType == QStringLiteral("hole-through-x") || primitiveType == QStringLiteral("hole-through-y") ||
+        primitiveType == QStringLiteral("hole-through-z"))
         return 3;
     if (primitiveType == QStringLiteral("cylinder") || primitiveType == QStringLiteral("torus") ||
-        primitiveType == QStringLiteral("sketch-rectangle"))
+        primitiveType == QStringLiteral("sketch-rectangle") ||
+        primitiveType == QStringLiteral("linear-pattern-x") ||
+        primitiveType == QStringLiteral("linear-pattern-y") ||
+        primitiveType == QStringLiteral("linear-pattern-z") ||
+        primitiveType == QStringLiteral("circular-pattern-x") ||
+        primitiveType == QStringLiteral("circular-pattern-y") ||
+        primitiveType == QStringLiteral("circular-pattern-z"))
         return 2;
     if (primitiveType == QStringLiteral("sphere") || primitiveType == QStringLiteral("sketch-circle") ||
-        primitiveType == QStringLiteral("extrude"))
+        primitiveType == QStringLiteral("extrude") || primitiveType == QStringLiteral("fillet") ||
+        primitiveType == QStringLiteral("chamfer") || primitiveType == QStringLiteral("revolve-x") ||
+        primitiveType == QStringLiteral("revolve-y") || primitiveType == QStringLiteral("revolve-z"))
         return 1;
     return 0;
 }
@@ -466,6 +818,28 @@ QStringList primitiveParameterNames(const QString& primitiveType)
         return {QStringLiteral("Радиус")};
     if (primitiveType == QStringLiteral("extrude"))
         return {QStringLiteral("Длина выдавливания")};
+    if (primitiveType == QStringLiteral("fillet"))
+        return {QStringLiteral("Радиус скругления · мм")};
+    if (primitiveType == QStringLiteral("chamfer"))
+        return {QStringLiteral("Размер фаски · мм")};
+    if (primitiveType == QStringLiteral("linear-pattern-x") ||
+        primitiveType == QStringLiteral("linear-pattern-y") ||
+        primitiveType == QStringLiteral("linear-pattern-z"))
+        return {QStringLiteral("Количество экземпляров"), QStringLiteral("Шаг · мм")};
+    if (primitiveType == QStringLiteral("circular-pattern-x") ||
+        primitiveType == QStringLiteral("circular-pattern-y") ||
+        primitiveType == QStringLiteral("circular-pattern-z"))
+        return {QStringLiteral("Количество экземпляров"), QStringLiteral("Шаг угла · °")};
+    if (primitiveType == QStringLiteral("revolve-x") ||
+        primitiveType == QStringLiteral("revolve-y") ||
+        primitiveType == QStringLiteral("revolve-z"))
+        return {QStringLiteral("Угол вращения · °")};
+    if (primitiveType == QStringLiteral("hole-through-x"))
+        return {QStringLiteral("Диаметр · мм"), QStringLiteral("Центр Y · мм"), QStringLiteral("Центр Z · мм")};
+    if (primitiveType == QStringLiteral("hole-through-y"))
+        return {QStringLiteral("Диаметр · мм"), QStringLiteral("Центр X · мм"), QStringLiteral("Центр Z · мм")};
+    if (primitiveType == QStringLiteral("hole-through-z"))
+        return {QStringLiteral("Диаметр · мм"), QStringLiteral("Центр X · мм"), QStringLiteral("Центр Y · мм")};
     return {};
 }
 
@@ -519,12 +893,14 @@ CadObject CadIO::importFile(const QString& filePath)
         shape = readStl(filePath);
     else if (extension == QStringLiteral("obj"))
         shape = readObj(filePath);
+    else if (extension == QStringLiteral("ply"))
+        shape = readPly(filePath);
     else if (extension == QStringLiteral("sldprt") || extension == QStringLiteral("sldasm") ||
              extension == QStringLiteral("slddrw") || extension == QStringLiteral("tfc") ||
              extension == QStringLiteral("grb")) {
         throw CadError(QStringLiteral("Нативный формат не поддерживается. Экспортируйте модель из SolidWorks или T-FLEX в STEP AP214/AP242 либо IGES."));
     } else {
-        throw CadError(QStringLiteral("Формат .%1 не поддерживается. Используйте STEP, IGES, BREP, STL или OBJ.").arg(extension));
+        throw CadError(QStringLiteral("Формат .%1 не поддерживается. Используйте STEP, IGES, BREP, STL, OBJ или PLY.").arg(extension));
     }
 
     CadObject object;
@@ -535,7 +911,7 @@ CadObject CadIO::importFile(const QString& filePath)
     return object;
 }
 
-CadGeometryProperties CadIO::analyzeShape(const TopoDS_Shape& shape)
+CadGeometryProperties CadIO::analyzeShape(const TopoDS_Shape& shape, bool includeInertia)
 {
     CadGeometryProperties result;
     if (shape.IsNull())
@@ -545,10 +921,71 @@ CadGeometryProperties CadIO::analyzeShape(const TopoDS_Shape& shape)
     BRepGProp::SurfaceProperties(shape, surfaceProperties);
     result.surfaceAreaMm2 = std::abs(surfaceProperties.Mass());
 
-    GProp_GProps volumeProperties;
-    BRepGProp::VolumeProperties(shape, volumeProperties, true);
-    result.volumeMm3 = std::abs(volumeProperties.Mass());
+    result.volumeMm3 = positiveVolumeOfSolids(shape);
     result.hasVolume = std::isfinite(result.volumeMm3) && result.volumeMm3 > 1.0e-9;
+    if (includeInertia && result.hasVolume) {
+        struct SolidContribution {
+            double volume;
+            double x;
+            double y;
+            double z;
+            double ixx;
+            double iyy;
+            double izz;
+        };
+        std::vector<SolidContribution> contributions;
+        const auto addSolid = [&contributions](const TopoDS_Shape& solid) {
+            GProp_GProps volumeProperties;
+            BRepGProp::VolumeProperties(solid, volumeProperties, true);
+            const double volume = std::abs(volumeProperties.Mass());
+            const gp_Pnt center = volumeProperties.CentreOfMass();
+            if (!std::isfinite(volume) || volume <= 1.0e-12 ||
+                !std::isfinite(center.X()) || !std::isfinite(center.Y()) || !std::isfinite(center.Z()))
+                return;
+
+            GProp_GProps centeredProperties(center);
+            BRepGProp::VolumeProperties(solid, centeredProperties, true);
+            const gp_Mat inertia = centeredProperties.MatrixOfInertia();
+            const double ixx = std::abs(inertia.Value(1, 1));
+            const double iyy = std::abs(inertia.Value(2, 2));
+            const double izz = std::abs(inertia.Value(3, 3));
+            if (std::isfinite(ixx) && std::isfinite(iyy) && std::isfinite(izz))
+                contributions.push_back({volume, center.X(), center.Y(), center.Z(), ixx, iyy, izz});
+        };
+        if (shape.ShapeType() == TopAbs_SOLID) {
+            addSolid(shape);
+        } else {
+            for (TopExp_Explorer explorer(shape, TopAbs_SOLID); explorer.More(); explorer.Next())
+                addSolid(explorer.Current());
+        }
+
+        double totalVolume = 0.0;
+        std::array<double, 3> weightedCenter{};
+        for (const SolidContribution& contribution : contributions) {
+            totalVolume += contribution.volume;
+            weightedCenter[0] += contribution.volume * contribution.x;
+            weightedCenter[1] += contribution.volume * contribution.y;
+            weightedCenter[2] += contribution.volume * contribution.z;
+        }
+        if (std::isfinite(totalVolume) && totalVolume > 1.0e-12) {
+            for (double& coordinate : weightedCenter)
+                coordinate /= totalVolume;
+            std::array<double, 3> inertia{};
+            for (const SolidContribution& contribution : contributions) {
+                const double dx = contribution.x - weightedCenter[0];
+                const double dy = contribution.y - weightedCenter[1];
+                const double dz = contribution.z - weightedCenter[2];
+                inertia[0] += contribution.ixx + contribution.volume * (dy * dy + dz * dz);
+                inertia[1] += contribution.iyy + contribution.volume * (dx * dx + dz * dz);
+                inertia[2] += contribution.izz + contribution.volume * (dx * dx + dy * dy);
+            }
+            if (std::all_of(inertia.begin(), inertia.end(), [](double value) { return std::isfinite(value); })) {
+                result.centerOfMassMm = weightedCenter;
+                result.inertiaTensorDiagonalMm5 = inertia;
+                result.hasInertia = true;
+            }
+        }
+    }
 
     Bnd_Box bounds;
     BRepBndLib::Add(shape, bounds);
@@ -562,6 +999,28 @@ CadGeometryProperties CadIO::analyzeShape(const TopoDS_Shape& shape)
         result.hasBounds = true;
     }
     return result;
+}
+
+double CadIO::intersectionVolumeMm3(const TopoDS_Shape& left, const TopoDS_Shape& right)
+{
+    if (!analyzeShape(left).hasVolume)
+        throw CadError(QStringLiteral("Первое тело для проверки пересечения должно иметь объём."));
+    if (!analyzeShape(right).hasVolume)
+        throw CadError(QStringLiteral("Второе тело для проверки пересечения должно иметь объём."));
+
+    BRepAlgoAPI_Common operation(left, right);
+    operation.Build();
+    if (!operation.IsDone())
+        throw CadError(QStringLiteral("Проверка пересечения не выполнена. Проверьте корректность выбранных тел."));
+    const TopoDS_Shape intersection = operation.Shape();
+    if (intersection.IsNull())
+        return 0.0;
+    const double intersectionVolume = positiveVolumeOfSolids(intersection);
+    if (intersectionVolume <= 1.0e-9)
+        return 0.0;
+    if (!BRepCheck_Analyzer(intersection).IsValid())
+        throw CadError(QStringLiteral("Пересечение создало некорректную B-Rep-геометрию."));
+    return intersectionVolume;
 }
 
 TopoDS_Shape CadIO::makeExtrusion(const CadObject& sketch, double lengthMm, bool symmetric)
@@ -610,6 +1069,313 @@ TopoDS_Shape CadIO::makeExtrusion(const CadObject& sketch, double lengthMm, bool
     return result;
 }
 
+namespace {
+
+void validateVolumeShape(const TopoDS_Shape& shape, const QString& operationName)
+{
+    if (shape.IsNull())
+        throw CadError(QStringLiteral("%1 не создала геометрию.").arg(operationName));
+    if (!BRepCheck_Analyzer(shape).IsValid())
+        throw CadError(QStringLiteral("%1 создала некорректную B-Rep-геометрию.").arg(operationName));
+
+    const double volume = positiveVolumeOfSolids(shape);
+    if (!std::isfinite(volume) || volume <= 1.0e-9)
+        throw CadError(QStringLiteral("%1 должна создавать тело с ненулевым объёмом.").arg(operationName));
+}
+
+TopoDS_Shape transformedCopy(const TopoDS_Shape& shape, const gp_Trsf& transform, const QString& operationName)
+{
+    BRepBuilderAPI_Transform operation(shape, transform, true);
+    if (!operation.IsDone() || operation.Shape().IsNull())
+        throw CadError(QStringLiteral("%1: не удалось применить преобразование.").arg(operationName));
+    return operation.Shape();
+}
+
+} // namespace
+
+TopoDS_Shape CadIO::makeRevolution(const CadObject& sketch, const QString& axis, double angleDegrees)
+{
+    if (sketch.featureType != QStringLiteral("sketch") || sketch.shape.IsNull())
+        throw CadError(QStringLiteral("Вращение требует существующий эскиз."));
+    if (sketch.shape.ShapeType() != TopAbs_WIRE)
+        throw CadError(QStringLiteral("Для вращения эскиз должен содержать замкнутый профиль."));
+    if (!std::isfinite(angleDegrees) || angleDegrees <= 1.0e-9 || angleDegrees > 360.0)
+        throw CadError(QStringLiteral("Угол вращения должен быть больше 0° и не превышать 360°."));
+
+    const QString normalizedAxis = axis.trimmed().toUpper();
+    gp_Dir direction(1.0, 0.0, 0.0);
+    if (normalizedAxis == QStringLiteral("Y"))
+        direction = gp_Dir(0.0, 1.0, 0.0);
+    else if (normalizedAxis == QStringLiteral("Z"))
+        direction = gp_Dir(0.0, 0.0, 1.0);
+    else if (normalizedAxis != QStringLiteral("X"))
+        throw CadError(QStringLiteral("Ось вращения должна быть X, Y или Z."));
+
+    const QVector3D sketchNormal = cadSketchPlaneNormal(sketch.sketchPlane);
+    const QVector3D axisVector(static_cast<float>(direction.X()),
+                               static_cast<float>(direction.Y()),
+                               static_cast<float>(direction.Z()));
+    if (std::abs(QVector3D::dotProduct(sketchNormal, axisVector)) > 1.0e-6F)
+        throw CadError(QStringLiteral("Ось вращения должна лежать в плоскости эскиза."));
+
+    BRepBuilderAPI_MakeFace faceBuilder(TopoDS::Wire(sketch.shape));
+    if (!faceBuilder.IsDone() || faceBuilder.Face().IsNull())
+        throw CadError(QStringLiteral("Профиль эскиза не замкнут или не является плоским."));
+    const TopoDS_Shape profileFace = faceBuilder.Face();
+    if (!BRepCheck_Analyzer(profileFace).IsValid())
+        throw CadError(QStringLiteral("Профиль эскиза содержит некорректную геометрию."));
+
+    const double radians = angleDegrees * std::acos(-1.0) / 180.0;
+    BRepPrimAPI_MakeRevol builder(profileFace,
+                                  gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), direction),
+                                  radians,
+                                  true);
+    if (!builder.IsDone() || builder.Shape().IsNull())
+        throw CadError(QStringLiteral("Не удалось построить тело вращения. Проверьте профиль и ось."));
+    const TopoDS_Shape result = builder.Shape();
+    validateVolumeShape(result, QStringLiteral("Вращение профиля"));
+    return result;
+}
+
+TopoDS_Shape CadIO::makeThroughHole(const TopoDS_Shape& shape,
+                                    const QString& axis,
+                                    double diameterMm,
+                                    double offsetAmm,
+                                    double offsetBmm)
+{
+    validateVolumeShape(shape, QStringLiteral("Исходное тело для сквозного отверстия"));
+    if (!std::isfinite(diameterMm) || diameterMm <= 1.0e-9 ||
+        !std::isfinite(offsetAmm) || !std::isfinite(offsetBmm))
+        throw CadError(QStringLiteral("Диаметр и координаты отверстия должны быть конечными числами; диаметр должен быть положительным."));
+
+    const QString normalizedAxis = axis.trimmed().toUpper();
+    if (normalizedAxis != QStringLiteral("X") && normalizedAxis != QStringLiteral("Y") &&
+        normalizedAxis != QStringLiteral("Z"))
+        throw CadError(QStringLiteral("Ось сквозного отверстия должна быть X, Y или Z."));
+
+    Bnd_Box bounds;
+    BRepBndLib::Add(shape, bounds);
+    if (bounds.IsVoid())
+        throw CadError(QStringLiteral("Не удалось определить габариты тела для сквозного отверстия."));
+    Standard_Real xmin = 0.0, ymin = 0.0, zmin = 0.0;
+    Standard_Real xmax = 0.0, ymax = 0.0, zmax = 0.0;
+    bounds.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    const double span = std::max({xmax - xmin, ymax - ymin, zmax - zmin, diameterMm, 1.0});
+    const double margin = span + diameterMm;
+
+    gp_Pnt start;
+    gp_Dir direction(1.0, 0.0, 0.0);
+    double length = 0.0;
+    if (normalizedAxis == QStringLiteral("X")) {
+        start = gp_Pnt(xmin - margin, offsetAmm, offsetBmm);
+        length = xmax - xmin + 2.0 * margin;
+    } else if (normalizedAxis == QStringLiteral("Y")) {
+        start = gp_Pnt(offsetAmm, ymin - margin, offsetBmm);
+        direction = gp_Dir(0.0, 1.0, 0.0);
+        length = ymax - ymin + 2.0 * margin;
+    } else {
+        start = gp_Pnt(offsetAmm, offsetBmm, zmin - margin);
+        direction = gp_Dir(0.0, 0.0, 1.0);
+        length = zmax - zmin + 2.0 * margin;
+    }
+
+    BRepPrimAPI_MakeCylinder cutter(gp_Ax2(start, direction), diameterMm * 0.5, length);
+    cutter.Build();
+    if (!cutter.IsDone() || cutter.Shape().IsNull())
+        throw CadError(QStringLiteral("Не удалось построить инструмент сквозного отверстия."));
+
+    BRepAlgoAPI_Cut operation(shape, cutter.Shape());
+    operation.Build();
+    if (!operation.IsDone() || operation.Shape().IsNull())
+        throw CadError(QStringLiteral("Сквозное отверстие не построено. Проверьте тело и положение отверстия."));
+    const TopoDS_Shape result = operation.Shape();
+    validateVolumeShape(result, QStringLiteral("Сквозное отверстие"));
+
+    const double originalVolume = positiveVolumeOfSolids(shape);
+    const double resultVolume = positiveVolumeOfSolids(result);
+    if (resultVolume >= originalVolume - std::max(1.0e-9, originalVolume * 1.0e-12))
+        throw CadError(QStringLiteral("Отверстие не пересекает тело. Измените координаты центра."));
+    return result;
+}
+
+TopoDS_Shape CadIO::makeBoolean(const TopoDS_Shape& left,
+                                const TopoDS_Shape& right,
+                                const QString& operation)
+{
+    validateVolumeShape(left, QStringLiteral("Основание булевой операции"));
+    validateVolumeShape(right, QStringLiteral("Инструмент булевой операции"));
+
+    TopoDS_Shape result;
+    if (operation == QStringLiteral("union")) {
+        BRepAlgoAPI_Fuse builder(left, right);
+        builder.Build();
+        if (!builder.IsDone())
+            throw CadError(QStringLiteral("Объединение тел не выполнено. Проверьте пересечение и корректность тел."));
+        result = builder.Shape();
+    } else if (operation == QStringLiteral("cut")) {
+        BRepAlgoAPI_Cut builder(left, right);
+        builder.Build();
+        if (!builder.IsDone())
+            throw CadError(QStringLiteral("Вычитание тел не выполнено. Проверьте корректность тел."));
+        result = builder.Shape();
+    } else if (operation == QStringLiteral("common")) {
+        BRepAlgoAPI_Common builder(left, right);
+        builder.Build();
+        if (!builder.IsDone())
+            throw CadError(QStringLiteral("Пересечение тел не выполнено. Проверьте корректность тел."));
+        result = builder.Shape();
+    } else {
+        throw CadError(QStringLiteral("Неизвестный тип булевой операции «%1».").arg(operation));
+    }
+
+    validateVolumeShape(result, QStringLiteral("Булева операция"));
+    return result;
+}
+
+TopoDS_Shape CadIO::makeFillet(const TopoDS_Shape& shape, double radiusMm)
+{
+    validateVolumeShape(shape, QStringLiteral("Исходное тело для скругления"));
+    if (!std::isfinite(radiusMm) || radiusMm <= 1.0e-9)
+        throw CadError(QStringLiteral("Радиус скругления должен быть положительным конечным числом."));
+
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    if (edges.Extent() == 0)
+        throw CadError(QStringLiteral("В исходном теле не найдены рёбра для скругления."));
+
+    BRepFilletAPI_MakeFillet builder(shape);
+    for (Standard_Integer i = 1; i <= edges.Extent(); ++i)
+        builder.Add(radiusMm, TopoDS::Edge(edges.FindKey(i)));
+    builder.Build();
+    if (!builder.IsDone())
+        throw CadError(QStringLiteral("Скругление всех рёбер не выполнено. Уменьшите радиус или проверьте топологию тела."));
+
+    const TopoDS_Shape result = builder.Shape();
+    validateVolumeShape(result, QStringLiteral("Скругление"));
+    return result;
+}
+
+TopoDS_Shape CadIO::makeChamfer(const TopoDS_Shape& shape, double distanceMm)
+{
+    validateVolumeShape(shape, QStringLiteral("Исходное тело для фаски"));
+    if (!std::isfinite(distanceMm) || distanceMm <= 1.0e-9)
+        throw CadError(QStringLiteral("Размер фаски должен быть положительным конечным числом."));
+
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    if (edges.Extent() == 0)
+        throw CadError(QStringLiteral("В исходном теле не найдены рёбра для фаски."));
+
+    BRepFilletAPI_MakeChamfer builder(shape);
+    for (Standard_Integer i = 1; i <= edges.Extent(); ++i)
+        builder.Add(distanceMm, TopoDS::Edge(edges.FindKey(i)));
+    builder.Build();
+    if (!builder.IsDone())
+        throw CadError(QStringLiteral("Фаска на всех рёбрах не построена. Уменьшите размер или проверьте топологию тела."));
+
+    const TopoDS_Shape result = builder.Shape();
+    validateVolumeShape(result, QStringLiteral("Фаска"));
+    return result;
+}
+
+TopoDS_Shape CadIO::makeLinearPattern(const TopoDS_Shape& shape,
+                                      const QString& axis,
+                                      int instanceCount,
+                                      double spacingMm)
+{
+    validateVolumeShape(shape, QStringLiteral("Исходное тело для линейного массива"));
+    if (instanceCount < 2 || instanceCount > 100)
+        throw CadError(QStringLiteral("Количество экземпляров линейного массива должно быть от 2 до 100."));
+    if (!std::isfinite(spacingMm) || spacingMm <= 1.0e-9)
+        throw CadError(QStringLiteral("Шаг линейного массива должен быть положительным конечным числом."));
+
+    const QString normalizedAxis = axis.trimmed().toUpper();
+    gp_Vec direction(1.0, 0.0, 0.0);
+    if (normalizedAxis == QStringLiteral("Y"))
+        direction = gp_Vec(0.0, 1.0, 0.0);
+    else if (normalizedAxis == QStringLiteral("Z"))
+        direction = gp_Vec(0.0, 0.0, 1.0);
+    else if (normalizedAxis != QStringLiteral("X"))
+        throw CadError(QStringLiteral("Ось линейного массива должна быть X, Y или Z."));
+
+    TopoDS_Compound compound;
+    BRep_Builder compoundBuilder;
+    compoundBuilder.MakeCompound(compound);
+    compoundBuilder.Add(compound, shape);
+    for (int instance = 1; instance < instanceCount; ++instance) {
+        gp_Trsf translation;
+        translation.SetTranslation(direction * (spacingMm * static_cast<double>(instance)));
+        compoundBuilder.Add(compound,
+                            transformedCopy(shape, translation, QStringLiteral("Линейный массив")));
+    }
+
+    validateVolumeShape(compound, QStringLiteral("Линейный массив"));
+    return compound;
+}
+
+TopoDS_Shape CadIO::makeCircularPattern(const TopoDS_Shape& shape,
+                                        const QString& axis,
+                                        int instanceCount,
+                                        double angleStepDegrees)
+{
+    validateVolumeShape(shape, QStringLiteral("Исходное тело для кругового массива"));
+    if (instanceCount < 2 || instanceCount > 100)
+        throw CadError(QStringLiteral("Количество экземпляров кругового массива должно быть от 2 до 100."));
+    if (!std::isfinite(angleStepDegrees) || angleStepDegrees <= 1.0e-9 ||
+        angleStepDegrees * static_cast<double>(instanceCount) > 360.0 + 1.0e-9)
+        throw CadError(QStringLiteral("Шаг кругового массива должен быть положительным, а общий угол не должен превышать 360°."));
+
+    const QString normalizedAxis = axis.trimmed().toUpper();
+    gp_Dir direction(1.0, 0.0, 0.0);
+    if (normalizedAxis == QStringLiteral("Y"))
+        direction = gp_Dir(0.0, 1.0, 0.0);
+    else if (normalizedAxis == QStringLiteral("Z"))
+        direction = gp_Dir(0.0, 0.0, 1.0);
+    else if (normalizedAxis != QStringLiteral("X"))
+        throw CadError(QStringLiteral("Ось кругового массива должна быть X, Y или Z."));
+
+    TopoDS_Compound compound;
+    BRep_Builder compoundBuilder;
+    compoundBuilder.MakeCompound(compound);
+    compoundBuilder.Add(compound, shape);
+    for (int instance = 1; instance < instanceCount; ++instance) {
+        gp_Trsf rotation;
+        rotation.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), direction),
+                             angleStepDegrees * static_cast<double>(instance) * std::acos(-1.0) / 180.0);
+        compoundBuilder.Add(compound,
+                            transformedCopy(shape, rotation, QStringLiteral("Круговой массив")));
+    }
+
+    validateVolumeShape(compound, QStringLiteral("Круговой массив"));
+    return compound;
+}
+
+TopoDS_Shape CadIO::makeMirror(const TopoDS_Shape& shape, const QString& plane)
+{
+    validateVolumeShape(shape, QStringLiteral("Исходное тело для зеркального отражения"));
+
+    const QString normalizedPlane = plane.trimmed().toUpper();
+    gp_Dir normal(0.0, 0.0, 1.0);
+    if (normalizedPlane == QStringLiteral("YZ"))
+        normal = gp_Dir(1.0, 0.0, 0.0);
+    else if (normalizedPlane == QStringLiteral("ZX"))
+        normal = gp_Dir(0.0, 1.0, 0.0);
+    else if (normalizedPlane != QStringLiteral("XY"))
+        throw CadError(QStringLiteral("Плоскость зеркального отражения должна быть XY, YZ или ZX."));
+
+    gp_Trsf reflection;
+    reflection.SetMirror(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), normal));
+    const TopoDS_Shape reflected = transformedCopy(shape, reflection, QStringLiteral("Зеркальное отражение"));
+
+    TopoDS_Compound compound;
+    BRep_Builder compoundBuilder;
+    compoundBuilder.MakeCompound(compound);
+    compoundBuilder.Add(compound, shape);
+    compoundBuilder.Add(compound, reflected);
+    validateVolumeShape(compound, QStringLiteral("Зеркальное отражение"));
+    return compound;
+}
+
 void CadIO::recomputeParametricFeatures(CadDocument& document)
 {
     CadDocument updated = document;
@@ -645,7 +1411,33 @@ void CadIO::recomputeParametricFeatures(CadDocument& document)
             if (object.primitiveType != QStringLiteral("sketch-rectangle") &&
                 object.primitiveType != QStringLiteral("sketch-circle"))
                 throw CadError(QStringLiteral("Тип профиля эскиза «%1» не поддерживается.").arg(object.primitiveType));
-            const std::vector<double> parameters = evaluatedParameters(object, variableValues);
+
+            std::vector<double> parameters = evaluatedParameters(object, variableValues);
+            if (object.sketchConstraints.contains(QStringLiteral("equal-width-height"))) {
+                if (object.primitiveType != QStringLiteral("sketch-rectangle"))
+                    throw CadError(QStringLiteral("Ограничение равенства сторон применимо только к прямоугольнику."));
+                parameters[1] = parameters[0];
+            }
+
+            QVector2D origin = object.sketchOrigin;
+            const QString originXExpression = object.parameterExpressions.value(QStringLiteral("o0")).trimmed();
+            const QString originYExpression = object.parameterExpressions.value(QStringLiteral("o1")).trimmed();
+            const auto evaluateCoordinate = [&variableValues](const QString& expression) {
+                const float value = static_cast<float>(ExpressionParser::evaluate(expression, variableValues));
+                if (!std::isfinite(value))
+                    throw CadError(QStringLiteral("Координата эскиза выходит за допустимый диапазон."));
+                return value;
+            };
+            if (object.sketchConstraints.contains(QStringLiteral("origin-coincident"))) {
+                origin = QVector2D(0.0F, 0.0F);
+            } else {
+                if (!originXExpression.isEmpty())
+                    origin.setX(evaluateCoordinate(originXExpression));
+                if (!originYExpression.isEmpty())
+                    origin.setY(evaluateCoordinate(originYExpression));
+            }
+
+            object.sketchOrigin = origin;
             object.shape = makePrimitiveShape(object.primitiveType, parameters, object.sketchPlane, object.sketchOrigin);
             object.primitiveParameters = parameters;
         } else if (object.featureType == QStringLiteral("extrude")) {
@@ -657,6 +1449,77 @@ void CadIO::recomputeParametricFeatures(CadDocument& document)
             const std::vector<double> parameters = evaluatedParameters(object, variableValues);
             object.shape = makeExtrusion(updated.objects[static_cast<std::size_t>(sketchIndex)], parameters.front(), object.symmetricExtrude);
             object.primitiveParameters = parameters;
+        } else if (object.featureType == QStringLiteral("revolve")) {
+            if (object.inputs.size() != 1)
+                throw CadError(QStringLiteral("Вращение должно ссылаться ровно на один эскиз."));
+            if (!object.primitiveType.startsWith(QStringLiteral("revolve-")))
+                throw CadError(QStringLiteral("Для вращения не задана ось."));
+            const int sketchIndex = indexById.value(object.inputs.front(), -1);
+            if (sketchIndex < 0 || updated.objects[static_cast<std::size_t>(sketchIndex)].featureType != QStringLiteral("sketch"))
+                throw CadError(QStringLiteral("Вращение ссылается не на эскиз."));
+            const std::vector<double> parameters = evaluatedParameters(object, variableValues);
+            const QString axis = object.primitiveType.mid(QStringLiteral("revolve-").size());
+            object.shape = makeRevolution(updated.objects[static_cast<std::size_t>(sketchIndex)], axis, parameters.front());
+            object.primitiveParameters = parameters;
+        } else if (object.featureType == QStringLiteral("boolean")) {
+            if (object.inputs.size() != 2)
+                throw CadError(QStringLiteral("Булева операция должна ссылаться ровно на два тела."));
+            if (object.inputs[0] == object.inputs[1])
+                throw CadError(QStringLiteral("Для булевой операции выбраны два одинаковых тела."));
+            const CadObject& left = updated.objects[static_cast<std::size_t>(indexById.value(object.inputs[0]))];
+            const CadObject& right = updated.objects[static_cast<std::size_t>(indexById.value(object.inputs[1]))];
+            object.shape = makeBoolean(left.worldShape(), right.worldShape(), object.primitiveType);
+            object.primitiveParameters.clear();
+        } else if (object.featureType == QStringLiteral("fillet") ||
+                   object.featureType == QStringLiteral("chamfer")) {
+            if (object.primitiveType != object.featureType)
+                throw CadError(QStringLiteral("Тип параметров не совпадает с фичей «%1».").arg(object.featureType));
+            if (object.inputs.size() != 1)
+                throw CadError(QStringLiteral("Фича скругления или фаски должна ссылаться ровно на одно тело."));
+            const CadObject& input = updated.objects[static_cast<std::size_t>(indexById.value(object.inputs.front()))];
+            const std::vector<double> parameters = evaluatedParameters(object, variableValues);
+            object.shape = object.featureType == QStringLiteral("fillet")
+                ? makeFillet(input.worldShape(), parameters.front())
+                : makeChamfer(input.worldShape(), parameters.front());
+            object.primitiveParameters = parameters;
+        } else if (object.featureType == QStringLiteral("hole")) {
+            if (object.inputs.size() != 1)
+                throw CadError(QStringLiteral("Сквозное отверстие должно ссылаться ровно на одно тело."));
+            if (!object.primitiveType.startsWith(QStringLiteral("hole-through-")))
+                throw CadError(QStringLiteral("Для сквозного отверстия не задана ось."));
+            const CadObject& input = updated.objects[static_cast<std::size_t>(indexById.value(object.inputs.front()))];
+            const std::vector<double> parameters = evaluatedParameters(object, variableValues);
+            const QString axis = object.primitiveType.mid(QStringLiteral("hole-through-").size());
+            object.shape = makeThroughHole(input.worldShape(), axis, parameters[0], parameters[1], parameters[2]);
+            object.primitiveParameters = parameters;
+        } else if (object.featureType == QStringLiteral("pattern")) {
+            if (object.inputs.size() != 1)
+                throw CadError(QStringLiteral("Массив должен ссылаться ровно на одно тело."));
+            const CadObject& input = updated.objects[static_cast<std::size_t>(indexById.value(object.inputs.front()))];
+            const std::vector<double> parameters = evaluatedParameters(object, variableValues);
+            if (parameters.size() != 2 || parameters[0] < 2.0 || parameters[0] > 100.0 ||
+                std::floor(parameters[0]) != parameters[0])
+                throw CadError(QStringLiteral("Количество экземпляров массива должно быть целым числом от 2 до 100."));
+            const int instanceCount = static_cast<int>(parameters[0]);
+            if (object.primitiveType.startsWith(QStringLiteral("linear-pattern-"))) {
+                const QString axis = object.primitiveType.right(1);
+                object.shape = makeLinearPattern(input.worldShape(), axis, instanceCount, parameters[1]);
+            } else if (object.primitiveType.startsWith(QStringLiteral("circular-pattern-"))) {
+                const QString axis = object.primitiveType.right(1);
+                object.shape = makeCircularPattern(input.worldShape(), axis, instanceCount, parameters[1]);
+            } else {
+                throw CadError(QStringLiteral("Тип массива «%1» не поддерживается.").arg(object.primitiveType));
+            }
+            object.primitiveParameters = parameters;
+        } else if (object.featureType == QStringLiteral("mirror")) {
+            if (object.inputs.size() != 1)
+                throw CadError(QStringLiteral("Зеркальное отражение должно ссылаться ровно на одно тело."));
+            const CadObject& input = updated.objects[static_cast<std::size_t>(indexById.value(object.inputs.front()))];
+            if (!object.primitiveType.startsWith(QStringLiteral("mirror-")))
+                throw CadError(QStringLiteral("Плоскость зеркального отражения не задана."));
+            const QString plane = object.primitiveType.mid(QStringLiteral("mirror-").size());
+            object.shape = makeMirror(input.worldShape(), plane);
+            object.primitiveParameters.clear();
         } else if (object.featureType == QStringLiteral("primitive")) {
             const std::vector<double> parameters = evaluatedParameters(object, variableValues);
             object.shape = makePrimitiveShape(object.primitiveType, parameters, object.sketchPlane, object.sketchOrigin);
@@ -773,7 +1636,8 @@ CadDocument CadIO::loadProject(const QString& filePath)
         if (projectVersion >= 3) {
             const QString primitiveType = item.value(QStringLiteral("primitiveType")).toString();
             const QJsonArray parameterValues = item.value(QStringLiteral("primitiveParameters")).toArray();
-            if (primitiveParameterCount(primitiveType) > 0 && primitiveParameterCount(primitiveType) == parameterValues.size()) {
+            const int expectedParameterCount = primitiveParameterCount(primitiveType);
+            if (expectedParameterCount > 0 && expectedParameterCount == parameterValues.size()) {
                 object.primitiveType = primitiveType;
                 object.primitiveParameters.reserve(static_cast<std::size_t>(parameterValues.size()));
                 for (const QJsonValue& parameter : parameterValues) {
@@ -784,6 +1648,11 @@ CadDocument CadIO::loadProject(const QString& filePath)
                     }
                     object.primitiveParameters.push_back(parameter.toDouble());
                 }
+            } else if (parameterValues.isEmpty() &&
+                       (primitiveType == QStringLiteral("union") || primitiveType == QStringLiteral("cut") ||
+                        primitiveType == QStringLiteral("common") || primitiveType == QStringLiteral("mirror-xy") ||
+                        primitiveType == QStringLiteral("mirror-yz") || primitiveType == QStringLiteral("mirror-zx"))) {
+                object.primitiveType = primitiveType;
             }
             const QString materialId = item.value(QStringLiteral("materialId")).toString(QStringLiteral("unassigned"));
             object.materialId = materialId;
